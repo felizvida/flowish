@@ -97,6 +97,9 @@ enum DerivedMetricDefinition {
     MedianSignal {
         channel: String,
     },
+    GeometricMeanSignal {
+        channel: String,
+    },
     MeanRatio {
         numerator_channel: String,
         denominator_channel: String,
@@ -239,6 +242,7 @@ impl DerivedMetricDefinition {
                 format!("Positive fraction: {channel} >= {threshold:.2}")
             }
             Self::MedianSignal { channel } => format!("Median signal: {channel}"),
+            Self::GeometricMeanSignal { channel } => format!("gMFI signal: {channel}"),
             Self::MeanRatio {
                 numerator_channel,
                 denominator_channel,
@@ -250,6 +254,7 @@ impl DerivedMetricDefinition {
         match self {
             Self::PositiveFraction { .. } => "positive_fraction",
             Self::MedianSignal { .. } => "median_signal",
+            Self::GeometricMeanSignal { .. } => "geometric_mean_signal",
             Self::MeanRatio { .. } => "mean_ratio",
         }
     }
@@ -269,6 +274,11 @@ impl DerivedMetricDefinition {
                 ("threshold", JsonValue::Number(*threshold)),
             ]),
             Self::MedianSignal { channel } => JsonValue::object([
+                ("kind", JsonValue::String(self.kind_name().to_string())),
+                ("label", JsonValue::String(self.label())),
+                ("channel", JsonValue::String(channel.clone())),
+            ]),
+            Self::GeometricMeanSignal { channel } => JsonValue::object([
                 ("kind", JsonValue::String(self.kind_name().to_string())),
                 ("label", JsonValue::String(self.label())),
                 ("channel", JsonValue::String(channel.clone())),
@@ -323,6 +333,16 @@ impl DerivedMetricDefinition {
                     .ok_or_else(|| "median_signal derived metric is missing channel".to_string())?
                     .to_string();
                 Ok(Self::MedianSignal { channel })
+            }
+            "geometric_mean_signal" => {
+                let channel = value
+                    .get("channel")
+                    .and_then(JsonValue::as_str)
+                    .ok_or_else(|| {
+                        "geometric_mean_signal derived metric is missing channel".to_string()
+                    })?
+                    .to_string();
+                Ok(Self::GeometricMeanSignal { channel })
             }
             "mean_ratio" => {
                 let numerator_channel = value
@@ -5318,6 +5338,15 @@ fn validate_derived_metric_for_sample(
             }
             Ok(())
         }
+        DerivedMetricDefinition::GeometricMeanSignal { channel } => {
+            if sample.channel_index(channel).is_none() {
+                return Err(format!(
+                    "derived metric channel '{}' is not present in the active sample",
+                    channel
+                ));
+            }
+            Ok(())
+        }
         DerivedMetricDefinition::MeanRatio {
             numerator_channel,
             denominator_channel,
@@ -5436,6 +5465,44 @@ fn evaluate_derived_metric(
                 },
             }
         }
+        DerivedMetricDefinition::GeometricMeanSignal { channel } => {
+            let Some(channel_index) = sample.channel_index(channel) else {
+                return DerivedMetricEvaluation {
+                    status: "missing_channel".to_string(),
+                    value: None,
+                    message: Some(format!(
+                        "Channel '{}' is not present in this sample.",
+                        channel
+                    )),
+                };
+            };
+
+            let values = sample
+                .events()
+                .iter()
+                .enumerate()
+                .filter(|(event_index, _)| mask.is_none_or(|mask| mask.contains(*event_index)))
+                .map(|(_, row)| row[channel_index])
+                .collect::<Vec<_>>();
+
+            match geometric_mean_values(&values) {
+                Ok(Some(value)) => DerivedMetricEvaluation {
+                    status: "available".to_string(),
+                    value: Some(value),
+                    message: None,
+                },
+                Ok(None) => DerivedMetricEvaluation {
+                    status: "empty_population".to_string(),
+                    value: None,
+                    message: Some("The selected population has zero matched events.".to_string()),
+                },
+                Err(message) => DerivedMetricEvaluation {
+                    status: "undefined".to_string(),
+                    value: None,
+                    message: Some(message),
+                },
+            }
+        }
         DerivedMetricDefinition::MeanRatio {
             numerator_channel,
             denominator_channel,
@@ -5510,6 +5577,35 @@ fn median_sorted_values(values: &[f64]) -> Option<f64> {
     } else {
         let upper = values.len() / 2;
         Some((values[upper - 1] / 2.0) + (values[upper] / 2.0))
+    }
+}
+
+fn geometric_mean_values(values: &[f64]) -> Result<Option<f64>, String> {
+    if values.is_empty() {
+        return Ok(None);
+    }
+    if values.iter().any(|value| *value <= 0.0) {
+        return Err(
+            "gMFI requires every matched event in the selected channel to be strictly positive."
+                .to_string(),
+        );
+    }
+
+    let divisor = values.len() as f64;
+    let mut mean_log = 0.0;
+    let mut correction = 0.0;
+    for value in values {
+        let addend = (value.ln() / divisor) - correction;
+        let next = mean_log + addend;
+        correction = (next - mean_log) - addend;
+        mean_log = next;
+    }
+
+    let geometric = mean_log.exp();
+    if geometric.is_finite() {
+        Ok(Some(geometric))
+    } else {
+        Err("gMFI could not be represented as a finite number.".to_string())
     }
 }
 
@@ -7156,6 +7252,13 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use flowjoish_core::JsonValue;
+
+    fn assert_close(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "expected {actual} to be close to {expected}"
+        );
+    }
 
     #[test]
     fn bootstrap_json_is_valid_and_contains_stack() {
@@ -9836,6 +9939,155 @@ mod tests {
         let _ = fs::remove_file(beta_path);
         let _ = fs::remove_file(workspace_path);
         let _ = fs::remove_file(export_path);
+    }
+
+    #[test]
+    fn geometric_mean_signal_reports_values_and_non_positive_inputs() {
+        let alpha_path = write_temp_test_fcs(
+            "gmfi-metric-alpha",
+            build_test_fcs(
+                vec!["FSC-A", "SSC-A", "CD3"],
+                vec![vec![10.0, 10.0, 1.0], vec![20.0, 20.0, 9.0]],
+                None,
+            ),
+        );
+        let beta_path = write_temp_test_fcs(
+            "gmfi-metric-beta",
+            build_test_fcs(
+                vec!["FSC-A", "SSC-A", "CD3"],
+                vec![vec![11.0, 11.0, 4.0], vec![21.0, 21.0, 16.0]],
+                None,
+            ),
+        );
+        let gamma_path = write_temp_test_fcs(
+            "gmfi-metric-gamma",
+            build_test_fcs(
+                vec!["FSC-A", "SSC-A", "CD3"],
+                vec![vec![12.0, 12.0, 0.0], vec![22.0, 22.0, 16.0]],
+                None,
+            ),
+        );
+        let workspace_path = temp_workspace_path("gmfi-metric");
+
+        let mut session = DesktopSession::new().expect("session");
+        let import_payload = JsonValue::Array(vec![
+            JsonValue::String(alpha_path.to_string_lossy().to_string()),
+            JsonValue::String(beta_path.to_string_lossy().to_string()),
+            JsonValue::String(gamma_path.to_string_lossy().to_string()),
+        ])
+        .stringify_canonical();
+        let imported = session.import_fcs_json(&import_payload);
+        assert_eq!(
+            imported.get("status").and_then(JsonValue::as_str),
+            Some("ready")
+        );
+
+        let gate = JsonValue::object([
+            ("kind", JsonValue::String("rectangle_gate".to_string())),
+            (
+                "sample_id",
+                JsonValue::String("gmfi-metric-alpha".to_string()),
+            ),
+            (
+                "population_id",
+                JsonValue::String("lymphocytes".to_string()),
+            ),
+            ("parent_population", JsonValue::Null),
+            ("x_channel", JsonValue::String("FSC-A".to_string())),
+            ("y_channel", JsonValue::String("SSC-A".to_string())),
+            ("x_min", JsonValue::Number(0.0)),
+            ("x_max", JsonValue::Number(30.0)),
+            ("y_min", JsonValue::Number(0.0)),
+            ("y_max", JsonValue::Number(30.0)),
+        ])
+        .stringify_canonical();
+        let _ = session.dispatch_json(&gate);
+        let _ = session.apply_active_template_to_other_samples();
+
+        let derived_metric_payload = JsonValue::object([
+            (
+                "kind",
+                JsonValue::String("geometric_mean_signal".to_string()),
+            ),
+            ("channel", JsonValue::String("CD3".to_string())),
+        ])
+        .stringify_canonical();
+        let metric = session.set_derived_metric_from_json(&derived_metric_payload);
+        assert_eq!(
+            metric
+                .get("derived_metric")
+                .and_then(|value| value.get("kind"))
+                .and_then(JsonValue::as_str),
+            Some("geometric_mean_signal")
+        );
+
+        let comparison = session.population_comparison("lymphocytes");
+        let rows = comparison
+            .get("population_comparison")
+            .and_then(|value| value.get("samples"))
+            .and_then(JsonValue::as_array)
+            .expect("comparison rows");
+        assert_close(
+            rows.first()
+                .and_then(|row| row.get("derived_metric_value"))
+                .and_then(JsonValue::as_f64)
+                .expect("alpha gMFI"),
+            3.0,
+        );
+        assert_close(
+            rows.get(1)
+                .and_then(|row| row.get("derived_metric_value"))
+                .and_then(JsonValue::as_f64)
+                .expect("beta gMFI"),
+            8.0,
+        );
+        assert_close(
+            rows.get(1)
+                .and_then(|row| row.get("derived_metric_delta_value"))
+                .and_then(JsonValue::as_f64)
+                .expect("beta gMFI delta"),
+            5.0,
+        );
+        assert_eq!(
+            rows.get(2)
+                .and_then(|row| row.get("derived_metric_status"))
+                .and_then(JsonValue::as_str),
+            Some("undefined")
+        );
+        assert!(
+            rows.get(2)
+                .and_then(|row| row.get("derived_metric_message"))
+                .and_then(JsonValue::as_str)
+                .is_some_and(|message| message.contains("strictly positive"))
+        );
+
+        let saved = session.save_workspace(workspace_path.to_string_lossy().as_ref());
+        assert_eq!(
+            saved.get("status").and_then(JsonValue::as_str),
+            Some("ready")
+        );
+
+        let mut reopened = DesktopSession::new().expect("session");
+        let loaded = reopened.load_workspace(workspace_path.to_string_lossy().as_ref());
+        assert_eq!(
+            loaded
+                .get("derived_metric")
+                .and_then(|value| value.get("kind"))
+                .and_then(JsonValue::as_str),
+            Some("geometric_mean_signal")
+        );
+        assert_eq!(
+            loaded
+                .get("derived_metric")
+                .and_then(|value| value.get("channel"))
+                .and_then(JsonValue::as_str),
+            Some("CD3")
+        );
+
+        let _ = fs::remove_file(alpha_path);
+        let _ = fs::remove_file(beta_path);
+        let _ = fs::remove_file(gamma_path);
+        let _ = fs::remove_file(workspace_path);
     }
 
     #[test]

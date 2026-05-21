@@ -211,6 +211,7 @@ What you can configure today:
 
 - `Positive Fraction`: fraction of matched events with one channel at or above a threshold
 - `Median Signal`: median marker intensity for one channel in the selected population
+- `gMFI Signal`: geometric mean marker intensity for one channel, reported only when matched values are strictly positive
 - `Mean Ratio`: mean of one channel divided by the mean of another channel
 
 How it behaves:

@@ -216,6 +216,7 @@ Try one of these:
 
 - `Positive Fraction` on `CD3` with a threshold near `2.0`
 - `Median Signal` on `CD3` to compare marker intensity
+- `gMFI Signal` on `CD3` when all matched marker values are positive
 - `Mean Ratio` with `CD4` as the numerator and `CD3` as the denominator
 
 Expected result:

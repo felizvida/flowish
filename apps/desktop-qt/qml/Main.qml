@@ -290,8 +290,10 @@ ApplicationWindow {
     function derivedMetricKindIndex(kind) {
         if (kind === "median_signal")
             return 1
-        if (kind === "mean_ratio")
+        if (kind === "geometric_mean_signal")
             return 2
+        if (kind === "mean_ratio")
+            return 3
         return 0
     }
 
@@ -977,14 +979,17 @@ ApplicationWindow {
                                 model: [
                                     "Positive Fraction",
                                     "Median Signal",
+                                    "gMFI Signal",
                                     "Mean Ratio"
                                 ]
                                 currentIndex: window.derivedMetricKindIndex(window.derivedMetricDraftKind)
                                 onActivated: {
-                                    window.derivedMetricDraftKind = currentIndex === 2
+                                    window.derivedMetricDraftKind = currentIndex === 3
                                             ? "mean_ratio"
-                                            : currentIndex === 1
-                                              ? "median_signal"
+                                            : currentIndex === 2
+                                              ? "geometric_mean_signal"
+                                              : currentIndex === 1
+                                                ? "median_signal"
                                               : "positive_fraction"
                                 }
                             }
@@ -1064,6 +1069,34 @@ ApplicationWindow {
                                     text: "Apply Median Signal"
                                     enabled: window.derivedMetricDraftChannel !== ""
                                     onClicked: desktopController.setDerivedMetricMedianSignal(
+                                                   window.derivedMetricDraftChannel)
+                                }
+                            }
+
+                            Column {
+                                width: parent.width
+                                spacing: 8
+                                visible: window.derivedMetricDraftKind === "geometric_mean_signal"
+
+                                ComboBox {
+                                    width: parent.width
+                                    model: desktopController.sample.channels || []
+                                    currentIndex: window.listIndex(model, window.derivedMetricDraftChannel)
+                                    onActivated: window.derivedMetricDraftChannel = model[currentIndex] || ""
+                                }
+
+                                Text {
+                                    width: parent.width
+                                    text: "Requires strictly positive values in the selected population."
+                                    color: "#7c6a53"
+                                    font.pixelSize: 12
+                                    wrapMode: Text.WordWrap
+                                }
+
+                                Button {
+                                    text: "Apply gMFI Signal"
+                                    enabled: window.derivedMetricDraftChannel !== ""
+                                    onClicked: desktopController.setDerivedMetricGeometricMeanSignal(
                                                    window.derivedMetricDraftChannel)
                                 }
                             }
