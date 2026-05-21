@@ -58,6 +58,7 @@ pub enum Endianness {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FcsFile {
+    pub data_set_offset: usize,
     pub header: FcsHeader,
     pub metadata: BTreeMap<String, String>,
     pub channels: Vec<FcsChannel>,
@@ -122,12 +123,51 @@ impl Display for FcsError {
 impl Error for FcsError {}
 
 pub fn parse(bytes: &[u8]) -> Result<FcsFile, FcsError> {
-    if bytes.len() < 58 {
+    parse_data_set_at(bytes, 0)
+}
+
+pub fn parse_data_sets(bytes: &[u8]) -> Result<Vec<FcsFile>, FcsError> {
+    let mut data_sets = Vec::new();
+    let mut seen_offsets = BTreeSet::new();
+    let mut data_set_offset = 0usize;
+
+    loop {
+        if !seen_offsets.insert(data_set_offset) {
+            return Err(FcsError::InvalidHeader(format!(
+                "$NEXTDATA loop detected at offset {data_set_offset}"
+            )));
+        }
+        if data_set_offset >= bytes.len() {
+            return Err(FcsError::SegmentOutOfBounds {
+                segment: "DATA SET",
+                start: data_set_offset,
+                end: data_set_offset,
+                len: bytes.len(),
+            });
+        }
+
+        let parsed = parse_data_set_at(bytes, data_set_offset)?;
+        let next_data_offset = parsed.next_data_offset;
+        data_sets.push(parsed);
+
+        let Some(next_data_offset) = next_data_offset else {
+            break;
+        };
+        data_set_offset = next_data_offset;
+    }
+
+    Ok(data_sets)
+}
+
+fn parse_data_set_at(bytes: &[u8], data_set_offset: usize) -> Result<FcsFile, FcsError> {
+    if bytes.len().saturating_sub(data_set_offset) < 58 {
         return Err(FcsError::FileTooShort);
     }
 
-    let header = parse_header(bytes)?;
-    let text_segment = slice_inclusive(bytes, "TEXT", header.text_start, header.text_end)?;
+    let raw_header = parse_header(&bytes[data_set_offset..])?;
+    let (text_start, text_end, text_origin) =
+        resolve_text_offsets(bytes, data_set_offset, &raw_header)?;
+    let text_segment = slice_inclusive(bytes, "TEXT", text_start, text_end)?;
     let metadata = parse_text_segment(text_segment)?;
     let event_count = required_usize(&metadata, "$TOT")?;
     let parameter_count = required_usize(&metadata, "$PAR")?;
@@ -146,15 +186,21 @@ pub fn parse(bytes: &[u8]) -> Result<FcsFile, FcsError> {
             "unsupported FCS mode '{mode}', only list mode is supported"
         )));
     }
-    let next_data_offset = next_data_offset(&metadata)?;
+    let next_data_offset =
+        resolve_next_data_offset(bytes, data_set_offset, next_data_offset(&metadata)?);
 
     let channels = parse_channels(&metadata, parameter_count)?;
     let compensation = parse_compensation(&metadata)?;
     let acquisition = parse_acquisition_metadata(&metadata);
     let data_length_expectation =
         data_length_expectation(&channels, event_count, parameter_count, data_type)?;
-    let (data_start, data_end) =
-        resolve_data_offsets(&metadata, &header, bytes.len(), &data_length_expectation)?;
+    let (data_start, data_end) = resolve_data_offsets(
+        &metadata,
+        &raw_header,
+        bytes.len(),
+        data_set_offset,
+        &data_length_expectation,
+    )?;
     let data_segment = slice_inclusive(bytes, "DATA", data_start, data_end)?;
     let events = decode_events(
         data_segment,
@@ -166,10 +212,19 @@ pub fn parse(bytes: &[u8]) -> Result<FcsFile, FcsError> {
     )?;
 
     Ok(FcsFile {
+        data_set_offset,
         header: FcsHeader {
+            text_start,
+            text_end,
             data_start,
             data_end,
-            ..header
+            analysis_start: raw_header
+                .analysis_start
+                .map(|offset| text_origin.apply(data_set_offset, offset)),
+            analysis_end: raw_header
+                .analysis_end
+                .map(|offset| text_origin.apply(data_set_offset, offset)),
+            ..raw_header
         },
         metadata,
         channels,
@@ -260,6 +315,78 @@ fn parse_optional_offset_field(
     } else {
         Ok(Some(value))
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OffsetOrigin {
+    FileAbsolute,
+    DataSetRelative,
+}
+
+impl OffsetOrigin {
+    fn apply(self, data_set_offset: usize, offset: usize) -> usize {
+        match self {
+            Self::FileAbsolute => offset,
+            Self::DataSetRelative => data_set_offset.saturating_add(offset),
+        }
+    }
+}
+
+fn resolve_text_offsets(
+    bytes: &[u8],
+    data_set_offset: usize,
+    header: &FcsHeader,
+) -> Result<(usize, usize, OffsetOrigin), FcsError> {
+    let candidates = offset_candidates(data_set_offset, header.text_start, header.text_end);
+    let mut best = None;
+
+    for (origin, start, end) in candidates {
+        let score = text_candidate_score(bytes, start, end);
+        if score > best.map(|(_, _, _, best_score)| best_score).unwrap_or(0) {
+            best = Some((origin, start, end, score));
+        }
+    }
+
+    match best {
+        Some((origin, start, end, score)) if score > 0 => Ok((start, end, origin)),
+        _ => Ok((
+            header.text_start,
+            header.text_end,
+            OffsetOrigin::FileAbsolute,
+        )),
+    }
+}
+
+fn offset_candidates(
+    data_set_offset: usize,
+    start: usize,
+    end: usize,
+) -> Vec<(OffsetOrigin, usize, usize)> {
+    if data_set_offset != 0 {
+        vec![
+            (
+                OffsetOrigin::DataSetRelative,
+                data_set_offset.saturating_add(start),
+                data_set_offset.saturating_add(end),
+            ),
+            (OffsetOrigin::FileAbsolute, start, end),
+        ]
+    } else {
+        vec![(OffsetOrigin::FileAbsolute, start, end)]
+    }
+}
+
+fn text_candidate_score(bytes: &[u8], start: usize, end: usize) -> u8 {
+    let Ok(segment) = slice_inclusive(bytes, "TEXT", start, end) else {
+        return 0;
+    };
+    let Ok(metadata) = parse_text_segment(segment) else {
+        return 0;
+    };
+    let has_required = metadata_value(&metadata, "$TOT").is_some()
+        && metadata_value(&metadata, "$PAR").is_some()
+        && metadata_value(&metadata, "$DATATYPE").is_some();
+    if has_required { 3 } else { 1 }
 }
 
 fn slice_inclusive<'a>(
@@ -466,60 +593,94 @@ fn next_data_offset(metadata: &BTreeMap<String, String>) -> Result<Option<usize>
     }
 }
 
+fn resolve_next_data_offset(
+    bytes: &[u8],
+    data_set_offset: usize,
+    raw_next_data_offset: Option<usize>,
+) -> Option<usize> {
+    let raw_next_data_offset = raw_next_data_offset?;
+    if data_set_offset == 0 {
+        return Some(raw_next_data_offset);
+    }
+
+    let relative_next_data_offset = data_set_offset.saturating_add(raw_next_data_offset);
+    let relative_is_header = looks_like_fcs_header(bytes, relative_next_data_offset);
+    let absolute_is_header = looks_like_fcs_header(bytes, raw_next_data_offset);
+
+    if relative_is_header {
+        Some(relative_next_data_offset)
+    } else if absolute_is_header {
+        Some(raw_next_data_offset)
+    } else if relative_next_data_offset < bytes.len() {
+        Some(relative_next_data_offset)
+    } else {
+        Some(raw_next_data_offset)
+    }
+}
+
+fn looks_like_fcs_header(bytes: &[u8], offset: usize) -> bool {
+    bytes
+        .get(offset..offset.saturating_add(3))
+        .is_some_and(|prefix| prefix == b"FCS")
+}
+
 fn resolve_data_offsets(
     metadata: &BTreeMap<String, String>,
     header: &FcsHeader,
     file_len: usize,
+    data_set_offset: usize,
     data_length_expectation: &DataLengthExpectation,
 ) -> Result<(usize, usize), FcsError> {
-    let header_candidate = if header.data_start != 0 || header.data_end != 0 {
-        Some((header.data_start, header.data_end))
+    let header_candidates = if header.data_start != 0 || header.data_end != 0 {
+        offset_candidates(data_set_offset, header.data_start, header.data_end)
     } else {
-        None
+        Vec::new()
     };
-    let metadata_candidate = match (
+    let metadata_candidates = match (
         optional_offset(metadata, "$BEGINDATA")?,
         optional_offset(metadata, "$ENDDATA")?,
     ) {
-        (Some(start), Some(end)) => Some((start, end)),
+        (Some(start), Some(end)) => offset_candidates(data_set_offset, start, end),
         (Some(_), None) => return Err(FcsError::InvalidMetadata("$ENDDATA")),
         (None, Some(_)) => return Err(FcsError::InvalidMetadata("$BEGINDATA")),
-        (None, None) => None,
+        (None, None) => Vec::new(),
     };
 
-    let header_score = header_candidate
-        .map(|candidate| data_candidate_score(candidate, file_len, data_length_expectation))
-        .unwrap_or(0);
-    let metadata_score = metadata_candidate
-        .map(|candidate| data_candidate_score(candidate, file_len, data_length_expectation))
-        .unwrap_or(0);
+    let header_candidate =
+        best_data_candidate(&header_candidates, file_len, data_length_expectation);
+    let metadata_candidate =
+        best_data_candidate(&metadata_candidates, file_len, data_length_expectation);
 
-    if let Some(candidate) = metadata_candidate {
-        if metadata_score > header_score {
-            return Ok(candidate);
+    match (header_candidate, metadata_candidate) {
+        (Some((header, header_score)), Some((metadata, metadata_score))) => {
+            if metadata_score > header_score {
+                Ok(metadata)
+            } else {
+                Ok(header)
+            }
+        }
+        (Some((header, _)), None) => Ok(header),
+        (None, Some((metadata, _))) => Ok(metadata),
+        (None, None) => Ok((
+            required_offset(metadata, "$BEGINDATA")?,
+            required_offset(metadata, "$ENDDATA")?,
+        )),
+    }
+}
+
+fn best_data_candidate(
+    candidates: &[(OffsetOrigin, usize, usize)],
+    file_len: usize,
+    expectation: &DataLengthExpectation,
+) -> Option<((usize, usize), u8)> {
+    let mut best = None;
+    for (_, start, end) in candidates {
+        let score = data_candidate_score((*start, *end), file_len, expectation);
+        if score > best.map(|(_, best_score)| best_score).unwrap_or(0) {
+            best = Some(((*start, *end), score));
         }
     }
-
-    if let Some(candidate) = header_candidate {
-        if header_score > 0 {
-            return Ok(candidate);
-        }
-    }
-
-    if let Some(candidate) = metadata_candidate {
-        if metadata_score > 0 {
-            return Ok(candidate);
-        }
-    }
-
-    if let Some(candidate) = header_candidate {
-        return Ok(candidate);
-    }
-
-    Ok((
-        required_offset(metadata, "$BEGINDATA")?,
-        required_offset(metadata, "$ENDDATA")?,
-    ))
+    best
 }
 
 fn data_candidate_score(
@@ -1138,7 +1299,9 @@ fn read_f64(bytes: &[u8], endianness: Endianness) -> Result<f64, FcsError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CompensationMatrix, Endianness, FcsAmplification, FcsError, parse};
+    use super::{
+        CompensationMatrix, Endianness, FcsAmplification, FcsError, parse, parse_data_sets,
+    };
 
     #[test]
     fn parses_channels_metadata_and_compensation() {
@@ -1278,6 +1441,58 @@ mod tests {
         let parsed = parse(&bytes).expect("first data set remains parseable");
         assert_eq!(parsed.next_data_offset, Some(1));
         assert_eq!(parsed.events, vec![vec![1.0]]);
+    }
+
+    #[test]
+    fn parses_chained_data_sets_from_nextdata() {
+        let (bytes, second_offset) = build_chained_test_fcs(false);
+
+        let parsed = parse_data_sets(&bytes).expect("chained FCS data sets");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].data_set_offset, 0);
+        assert_eq!(parsed[0].next_data_offset, Some(second_offset));
+        assert_eq!(
+            parsed[0].acquisition.file_name.as_deref(),
+            Some("first.fcs")
+        );
+        assert_eq!(parsed[0].events, vec![vec![1.0]]);
+        assert_eq!(parsed[1].data_set_offset, second_offset);
+        assert_eq!(parsed[1].next_data_offset, None);
+        assert_eq!(
+            parsed[1].acquisition.file_name.as_deref(),
+            Some("second.fcs")
+        );
+        assert_eq!(parsed[1].header.text_start, second_offset + 58);
+        assert_eq!(parsed[1].events, vec![vec![2.0]]);
+    }
+
+    #[test]
+    fn rejects_nextdata_loops() {
+        let (bytes, second_offset) = build_chained_test_fcs(true);
+
+        let error = parse_data_sets(&bytes).expect_err("looping NEXTDATA chain");
+        assert!(matches!(
+            error,
+            FcsError::InvalidHeader(message)
+                if message.contains("$NEXTDATA loop") && message.contains(&second_offset.to_string())
+        ));
+    }
+
+    #[test]
+    fn resolves_relative_nextdata_offsets_after_first_data_set() {
+        let (bytes, second_offset, third_offset) = build_three_data_set_fcs_with_relative_second();
+
+        let parsed = parse_data_sets(&bytes).expect("three chained FCS data sets");
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].next_data_offset, Some(second_offset));
+        assert_eq!(parsed[1].data_set_offset, second_offset);
+        assert_eq!(parsed[1].next_data_offset, Some(third_offset));
+        assert_eq!(parsed[2].data_set_offset, third_offset);
+        assert_eq!(
+            parsed[2].acquisition.file_name.as_deref(),
+            Some("third.fcs")
+        );
+        assert_eq!(parsed[2].events, vec![vec![3.0]]);
     }
 
     #[test]
@@ -1494,6 +1709,73 @@ mod tests {
             extra_metadata,
             MetadataKeyStyle::StandardUppercase,
         )
+    }
+
+    fn build_chained_test_fcs(second_points_to_self: bool) -> (Vec<u8>, usize) {
+        let mut second_offset = 0usize;
+        loop {
+            let first_next = second_offset.to_string();
+            let second_next = if second_points_to_self {
+                second_offset.to_string()
+            } else {
+                "0".to_string()
+            };
+            let first = build_test_fcs_with_extra_metadata(
+                vec!["FSC-A"],
+                vec![vec![1.0]],
+                vec![("$FIL", "first.fcs"), ("$NEXTDATA", first_next.as_str())],
+            );
+            let second = build_test_fcs_with_extra_metadata(
+                vec!["FSC-A"],
+                vec![vec![2.0]],
+                vec![("$FIL", "second.fcs"), ("$NEXTDATA", second_next.as_str())],
+            );
+            let actual_second_offset = first.len();
+            if actual_second_offset == second_offset {
+                let mut bytes = first;
+                bytes.extend_from_slice(&second);
+                return (bytes, second_offset);
+            }
+            second_offset = actual_second_offset;
+        }
+    }
+
+    fn build_three_data_set_fcs_with_relative_second() -> (Vec<u8>, usize, usize) {
+        let mut second_offset = 0usize;
+        let mut third_relative_offset = 0usize;
+        loop {
+            let first_next = second_offset.to_string();
+            let second_next = third_relative_offset.to_string();
+            let first = build_test_fcs_with_extra_metadata(
+                vec!["FSC-A"],
+                vec![vec![1.0]],
+                vec![("$FIL", "first.fcs"), ("$NEXTDATA", first_next.as_str())],
+            );
+            let second = build_test_fcs_with_extra_metadata(
+                vec!["FSC-A"],
+                vec![vec![2.0]],
+                vec![("$FIL", "second.fcs"), ("$NEXTDATA", second_next.as_str())],
+            );
+            let third = build_test_fcs_with_extra_metadata(
+                vec!["FSC-A"],
+                vec![vec![3.0]],
+                vec![("$FIL", "third.fcs")],
+            );
+
+            let actual_second_offset = first.len();
+            let actual_third_relative_offset = second.len();
+            if actual_second_offset == second_offset
+                && actual_third_relative_offset == third_relative_offset
+            {
+                let third_offset = second_offset + third_relative_offset;
+                let mut bytes = first;
+                bytes.extend_from_slice(&second);
+                bytes.extend_from_slice(&third);
+                return (bytes, second_offset, third_offset);
+            }
+            second_offset = actual_second_offset;
+            third_relative_offset = actual_third_relative_offset;
+        }
     }
 
     #[derive(Clone, Copy)]

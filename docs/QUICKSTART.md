@@ -108,6 +108,12 @@ Inspect an FCS file from the CLI:
 cargo run -p flowjoish-cli -- inspect-fcs /path/to/file.fcs
 ```
 
+Inspect every chained data set in an FCS file with `$NEXTDATA`:
+
+```bash
+cargo run -p flowjoish-cli -- inspect-fcs-datasets /path/to/file.fcs
+```
+
 ## What You Should See
 
 - A Parallax desktop window with two scatter plots and, for most samples, one histogram panel

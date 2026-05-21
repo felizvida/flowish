@@ -372,6 +372,7 @@ Useful commands:
 
 - `cargo run -p flowjoish-cli -- demo-replay`
 - `cargo run -p flowjoish-cli -- inspect-fcs /path/to/file.fcs`
+- `cargo run -p flowjoish-cli -- inspect-fcs-datasets /path/to/file.fcs`
 
 ### Backend
 

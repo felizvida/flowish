@@ -4,7 +4,8 @@ use std::process::ExitCode;
 
 use flowjoish_core::{Command, CommandLog, JsonValue, Point2D, ReplayEnvironment, SampleFrame};
 use flowjoish_fcs::{
-    CompensationMatrix, Endianness, FcsAcquisitionMetadata, FcsChannel, FcsFile, parse as parse_fcs,
+    CompensationMatrix, Endianness, FcsAcquisitionMetadata, FcsChannel, FcsFile,
+    parse as parse_fcs, parse_data_sets as parse_fcs_data_sets,
 };
 
 fn main() -> ExitCode {
@@ -32,10 +33,20 @@ fn run() -> Result<(), String> {
                 .ok_or_else(|| "usage: flowjoish-cli inspect-fcs-json <path>".to_string())?;
             inspect_fcs(path, true)
         }
+        Some("inspect-fcs-datasets") => {
+            let path = args
+                .get(2)
+                .ok_or_else(|| "usage: flowjoish-cli inspect-fcs-datasets <path>".to_string())?;
+            inspect_fcs_data_sets(path, false)
+        }
+        Some("inspect-fcs-datasets-json") => {
+            let path = args.get(2).ok_or_else(|| {
+                "usage: flowjoish-cli inspect-fcs-datasets-json <path>".to_string()
+            })?;
+            inspect_fcs_data_sets(path, true)
+        }
         Some("demo-replay") => demo_replay(),
-        _ => Err(
-            "usage: flowjoish-cli <inspect-fcs|inspect-fcs-json|demo-replay> [args]".to_string(),
-        ),
+        _ => Err("usage: flowjoish-cli <inspect-fcs|inspect-fcs-json|inspect-fcs-datasets|inspect-fcs-datasets-json|demo-replay> [args]".to_string()),
     }
 }
 
@@ -81,9 +92,43 @@ fn inspect_fcs(path: &str, as_json: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn inspect_fcs_data_sets(path: &str, as_json: bool) -> Result<(), String> {
+    let bytes = fs::read(path).map_err(|error| format!("failed to read {path}: {error}"))?;
+    let parsed = parse_fcs_data_sets(&bytes)
+        .map_err(|error| format!("failed to parse FCS data sets: {error}"))?;
+
+    if as_json {
+        println!(
+            "{}",
+            fcs_data_sets_report_json(path, &parsed).stringify_canonical()
+        );
+    } else {
+        println!("data_sets: {}", parsed.len());
+        for (index, data_set) in parsed.iter().enumerate() {
+            println!(
+                "  - #{} offset={} version={} events={} parameters={} next_data_offset={}",
+                index + 1,
+                data_set.data_set_offset,
+                data_set.header.version,
+                data_set.event_count,
+                data_set.parameter_count,
+                data_set
+                    .next_data_offset
+                    .map(|offset| offset.to_string())
+                    .unwrap_or_else(|| "none".to_string())
+            );
+        }
+    }
+    Ok(())
+}
+
 fn fcs_report_json(path: &str, parsed: &FcsFile) -> JsonValue {
     JsonValue::object([
         ("path", JsonValue::String(path.to_string())),
+        (
+            "data_set_offset",
+            JsonValue::Number(parsed.data_set_offset as f64),
+        ),
         ("version", JsonValue::String(parsed.header.version.clone())),
         ("event_count", JsonValue::Number(parsed.event_count as f64)),
         (
@@ -115,6 +160,31 @@ fn fcs_report_json(path: &str, parsed: &FcsFile) -> JsonValue {
             compensation_json(parsed.compensation.as_ref()),
         ),
         ("acquisition", acquisition_json(&parsed.acquisition)),
+    ])
+}
+
+fn fcs_data_sets_report_json(path: &str, parsed: &[FcsFile]) -> JsonValue {
+    JsonValue::object([
+        ("path", JsonValue::String(path.to_string())),
+        ("data_set_count", JsonValue::Number(parsed.len() as f64)),
+        (
+            "data_sets",
+            JsonValue::Array(
+                parsed
+                    .iter()
+                    .enumerate()
+                    .map(|(index, data_set)| {
+                        let report = fcs_report_json(path, data_set);
+                        let mut object = report.as_object().cloned().unwrap_or_default();
+                        object.insert(
+                            "data_set_index".to_string(),
+                            JsonValue::Number(index as f64),
+                        );
+                        JsonValue::Object(object)
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+        ),
     ])
 }
 

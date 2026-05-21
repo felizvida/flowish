@@ -72,6 +72,10 @@ fn inspect_fcs_json_emits_structured_output() {
         parsed.get("byte_order").and_then(JsonValue::as_str),
         Some("Little")
     );
+    assert_eq!(
+        parsed.get("data_set_offset").and_then(JsonValue::as_u64),
+        Some(0)
+    );
     assert!(matches!(
         parsed.get("next_data_offset"),
         Some(JsonValue::Null)
@@ -172,6 +176,66 @@ fn inspect_fcs_json_emits_structured_output() {
     );
 }
 
+#[test]
+fn inspect_fcs_datasets_json_emits_chained_data_sets() {
+    let path = unique_temp_path("inspect-fcs-datasets-json");
+    let (bytes, second_offset) = build_chained_test_fcs();
+    fs::write(&path, bytes).expect("write temp chained fcs file");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_flowjoish-cli"))
+        .args([
+            "inspect-fcs-datasets-json",
+            path.to_str().expect("utf8 path"),
+        ])
+        .output()
+        .expect("run flowjoish-cli");
+
+    let _ = fs::remove_file(&path);
+
+    assert!(
+        output.status.success(),
+        "expected success, stderr was {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
+    let parsed = JsonValue::parse(stdout.trim()).expect("valid canonical json");
+    assert_eq!(
+        parsed.get("data_set_count").and_then(JsonValue::as_u64),
+        Some(2)
+    );
+
+    let data_sets = parsed
+        .get("data_sets")
+        .and_then(JsonValue::as_array)
+        .expect("data set array");
+    assert_eq!(
+        data_sets[0]
+            .get("data_set_offset")
+            .and_then(JsonValue::as_u64),
+        Some(0)
+    );
+    assert_eq!(
+        data_sets[0]
+            .get("next_data_offset")
+            .and_then(JsonValue::as_u64),
+        Some(second_offset as u64)
+    );
+    assert_eq!(
+        data_sets[1]
+            .get("data_set_offset")
+            .and_then(JsonValue::as_u64),
+        Some(second_offset as u64)
+    );
+    assert_eq!(
+        data_sets[1]
+            .get("acquisition")
+            .and_then(|value| value.get("file_name"))
+            .and_then(JsonValue::as_str),
+        Some("second.fcs")
+    );
+}
+
 fn unique_temp_path(prefix: &str) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -181,6 +245,26 @@ fn unique_temp_path(prefix: &str) -> PathBuf {
         "flowjoish-cli-{prefix}-{}-{nanos}.fcs",
         std::process::id()
     ))
+}
+
+fn build_chained_test_fcs() -> (Vec<u8>, usize) {
+    let mut second_offset = 0usize;
+    loop {
+        let first_next = second_offset.to_string();
+        let first = build_test_fcs(
+            vec!["FSC-A"],
+            vec![vec![1.0]],
+            vec![("$FIL", "first.fcs"), ("$NEXTDATA", first_next.as_str())],
+        );
+        let second = build_test_fcs(vec!["FSC-A"], vec![vec![2.0]], vec![("$FIL", "second.fcs")]);
+        let actual_second_offset = first.len();
+        if actual_second_offset == second_offset {
+            let mut bytes = first;
+            bytes.extend_from_slice(&second);
+            return (bytes, second_offset);
+        }
+        second_offset = actual_second_offset;
+    }
 }
 
 fn build_test_fcs(

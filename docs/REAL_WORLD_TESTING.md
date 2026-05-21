@@ -17,7 +17,7 @@ The suite lives in:
 - parser regression coverage for fixed-width ASCII event payloads, including ASCII files without `$BYTEORD`
 - parser regression coverage for lowercase and no-dollar standard metadata keywords
 - parser regression coverage for stale header DATA offsets that must fall back to valid `$BEGINDATA`/`$ENDDATA` TEXT offsets
-- parser regression coverage for nonzero `$NEXTDATA`, which is reported explicitly until full multi-data-set loading is implemented
+- parser regression coverage for nonzero `$NEXTDATA`, including chained multi-data-set parsing for explicit CLI inspection
 - parser regression coverage for typed acquisition/provenance metadata surfaced through CLI JSON
 - parser regression coverage for typed `$PnE` channel amplification and `$PnG` gain metadata surfaced through CLI JSON
 - parser regression coverage for rejecting non-finite compensation values before they can affect downstream analysis
