@@ -71,6 +71,10 @@ char *flowjoish_desktop_session_set_sample_group_label(
     void *session,
     const char *sampleId,
     const char *groupLabel);
+char *flowjoish_desktop_session_set_sample_metadata_json(
+    void *session,
+    const char *sampleId,
+    const char *metadataJson);
 void flowjoish_desktop_session_free(void *session);
 void flowjoish_string_free(char *ptr);
 }
@@ -804,6 +808,51 @@ bool DesktopController::setActiveSampleGroupLabel(const QString &groupLabel) {
             session_,
             sampleIdUtf8.constData(),
             groupLabelUtf8.constData())),
+        true);
+}
+
+bool DesktopController::setActiveSampleMetadata(
+    const QString &treatment,
+    const QString &timepoint,
+    const QString &donor,
+    const QString &replicate,
+    const QString &plate,
+    const QString &well,
+    const QString &controlRole,
+    const QString &operatorName,
+    const QString &cytometer,
+    const QString &panel) {
+    if (session_ == nullptr) {
+        setLastError("Desktop session is unavailable");
+        return false;
+    }
+
+    const QString sampleId = activeSampleId();
+    if (sampleId.isEmpty()) {
+        setLastError("No active sample is available");
+        return false;
+    }
+
+    QJsonObject metadata;
+    metadata.insert("treatment", treatment.trimmed());
+    metadata.insert("timepoint", timepoint.trimmed());
+    metadata.insert("donor", donor.trimmed());
+    metadata.insert("replicate", replicate.trimmed());
+    metadata.insert("plate", plate.trimmed());
+    metadata.insert("well", well.trimmed());
+    metadata.insert("control_role", controlRole.trimmed());
+    metadata.insert("operator", operatorName.trimmed());
+    metadata.insert("cytometer", cytometer.trimmed());
+    metadata.insert("panel", panel.trimmed());
+
+    const QByteArray sampleIdUtf8 = sampleId.toUtf8();
+    const QByteArray metadataUtf8 =
+        QJsonDocument(metadata).toJson(QJsonDocument::Compact);
+    return applyRustPayload(
+        takeRustString(flowjoish_desktop_session_set_sample_metadata_json(
+            session_,
+            sampleIdUtf8.constData(),
+            metadataUtf8.constData())),
         true);
 }
 

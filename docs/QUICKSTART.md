@@ -70,6 +70,7 @@ To work with real data:
 - use `Apply Template To Other Samples` to copy the active sample's gate tree onto the other loaded samples
 - use `Save Gate Template` or `Load Gate Template` to move a replayable gate tree between compatible samples or sessions
 - use the `Active Sample Group` field to label the current sample as a cohort such as `Control`, `Treated`, or `Day 7`
+- use the `Sample Metadata` fields to capture treatment, timepoint, donor, replicate, plate, well, control role, operator, cytometer, and panel context; FCS acquisition metadata seeds these fields when available
 - use the `Derived Metric` panel to configure a replayable `Positive Fraction`, `Median Signal`, `gMFI Signal`, `Stain Index`, or `Mean Ratio` for the selected population
 - review `Cross-Sample Comparison` to compare the selected population across the loaded samples
 - review `Cohort Summary` to compare group-level means for the selected population
@@ -122,6 +123,7 @@ cargo run -p flowjoish-cli -- inspect-fcs-datasets /path/to/file.fcs
 - A command log panel
 - Analysis settings for compensation and transforms
 - Compensation QC with parsed-vs-override source labeling
+- Sample metadata editor and sample-list metadata summaries
 - Derived metric controls for selected-population formulas
 - A population stats panel with channel summaries for the selected population
 - Batch template and batch stats export actions when multiple samples are loaded

@@ -239,6 +239,7 @@ What it can do today:
 - save the active sample's gate command log as a named gate-template file
 - load a named gate-template file onto the active sample after replay validation
 - assign a persisted cohort label to each loaded sample
+- assign structured sample metadata for treatment, timepoint, donor, replicate, plate, well, control role, operator, cytometer, and panel
 - evaluate one shared derived metric across that selected population in every loaded sample
 - compare the currently selected population across every loaded sample
 - aggregate that comparison by cohort label into grouped summaries
@@ -253,7 +254,8 @@ How it behaves:
 - applying the template replaces gate history on the other loaded samples and clears their redo/view state
 - loading a named template replaces gate history on the active sample only after the template replays cleanly on that sample
 - each target sample keeps its own analysis settings such as transforms, parsed compensation, and manual compensation overrides
-- cohort labels are saved in the workspace and travel with the local session metadata
+- cohort labels and structured sample metadata are saved in the workspace and travel with the local session metadata
+- active-sample, comparison, derived-metric, and batch stats CSV exports include the structured metadata columns for downstream R, Python, spreadsheet, and report workflows
 - the cross-sample comparison panel uses the active sample as the baseline and reports per-sample deltas for frequency of all events and of parent
 - the comparison panel also reports the active derived metric for each sample when it can be evaluated
 - the cohort summary panel groups those per-sample rows by cohort label, reports group-level mean frequency plus mean derived metric value, and shows how many comparable samples actually contributed to that metric
@@ -369,6 +371,7 @@ Current implication:
 
 - The desktop now exercises the same deterministic engine against imported files, not only the demo sample
 - Source-path workspace save/load is useful for active projects that stay on the same machine
+- Structured sample metadata is persisted in workspaces and portable bundles, including acquisition-seeded cytometer, operator, plate, well, and panel context when the source FCS provides it
 - Portable workspace bundles deduplicate imported FCS files and validate sample fingerprints, compensation hashes, acquisition metadata hashes, source data-set indices, and source-byte integrity so the analysis can move without the original acquisition folder
 - There is still no derived-data cache, compressed package format, recovery snapshot, or signed package manifest
 - custom free-form formulas, richer grouped-comparison views, density views, SVG/vector figure export, richer report layouts, and richer transform tuning are still ahead

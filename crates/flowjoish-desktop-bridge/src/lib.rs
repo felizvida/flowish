@@ -22,6 +22,21 @@ struct DesktopSampleInfo {
     source_path: Option<String>,
     source_data_set_index: usize,
     group_label: String,
+    metadata: SampleMetadata,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SampleMetadata {
+    treatment: String,
+    timepoint: String,
+    donor: String,
+    replicate: String,
+    plate: String,
+    well: String,
+    control_role: String,
+    operator: String,
+    cytometer: String,
+    panel: String,
 }
 
 #[derive(Clone, Debug)]
@@ -47,6 +62,7 @@ struct PopulationComparisonRow {
     display_name: String,
     source_path: Option<String>,
     group_label: String,
+    metadata: SampleMetadata,
     is_active_sample: bool,
     status: String,
     matched_events: Option<usize>,
@@ -418,6 +434,112 @@ impl DerivedMetricDefinition {
             }
             other => Err(format!("unknown derived metric kind '{other}'")),
         }
+    }
+}
+
+impl SampleMetadata {
+    const FIELDS: [&'static str; 10] = [
+        "treatment",
+        "timepoint",
+        "donor",
+        "replicate",
+        "plate",
+        "well",
+        "control_role",
+        "operator",
+        "cytometer",
+        "panel",
+    ];
+
+    fn from_acquisition(acquisition: &FcsAcquisitionMetadata) -> Self {
+        Self {
+            donor: acquisition.sample_id.clone().unwrap_or_default(),
+            plate: acquisition.plate_id.clone().unwrap_or_default(),
+            well: acquisition.well_id.clone().unwrap_or_default(),
+            operator: acquisition.operator.clone().unwrap_or_default(),
+            cytometer: acquisition.cytometer.clone().unwrap_or_default(),
+            panel: acquisition.experiment.clone().unwrap_or_default(),
+            ..Default::default()
+        }
+        .normalized()
+    }
+
+    fn from_json_value(value: &JsonValue) -> Result<Self, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "sample metadata must be an object".to_string())?;
+        let text = |field: &'static str| -> Result<String, String> {
+            match object.get(field) {
+                Some(JsonValue::Null) | None => Ok(String::new()),
+                Some(JsonValue::String(text)) => Ok(normalize_metadata_text(text)),
+                _ => Err(format!("sample metadata field '{field}' must be a string")),
+            }
+        };
+        Ok(Self {
+            treatment: text("treatment")?,
+            timepoint: text("timepoint")?,
+            donor: text("donor")?,
+            replicate: text("replicate")?,
+            plate: text("plate")?,
+            well: text("well")?,
+            control_role: text("control_role")?,
+            operator: text("operator")?,
+            cytometer: text("cytometer")?,
+            panel: text("panel")?,
+        })
+    }
+
+    fn to_json_value(&self) -> JsonValue {
+        JsonValue::object([
+            ("treatment", JsonValue::String(self.treatment.clone())),
+            ("timepoint", JsonValue::String(self.timepoint.clone())),
+            ("donor", JsonValue::String(self.donor.clone())),
+            ("replicate", JsonValue::String(self.replicate.clone())),
+            ("plate", JsonValue::String(self.plate.clone())),
+            ("well", JsonValue::String(self.well.clone())),
+            ("control_role", JsonValue::String(self.control_role.clone())),
+            ("operator", JsonValue::String(self.operator.clone())),
+            ("cytometer", JsonValue::String(self.cytometer.clone())),
+            ("panel", JsonValue::String(self.panel.clone())),
+        ])
+    }
+
+    fn normalized(self) -> Self {
+        Self {
+            treatment: normalize_metadata_text(&self.treatment),
+            timepoint: normalize_metadata_text(&self.timepoint),
+            donor: normalize_metadata_text(&self.donor),
+            replicate: normalize_metadata_text(&self.replicate),
+            plate: normalize_metadata_text(&self.plate),
+            well: normalize_metadata_text(&self.well),
+            control_role: normalize_metadata_text(&self.control_role),
+            operator: normalize_metadata_text(&self.operator),
+            cytometer: normalize_metadata_text(&self.cytometer),
+            panel: normalize_metadata_text(&self.panel),
+        }
+    }
+
+    fn stable_hash(&self) -> u64 {
+        let mut hasher = StableHasher::new();
+        for value in self.csv_values() {
+            hasher.update_str(value);
+        }
+        hasher.finish_u64()
+    }
+
+    fn csv_values(&self) -> [&str; 10] {
+        [
+            &self.treatment,
+            &self.timepoint,
+            &self.donor,
+            &self.replicate,
+            &self.plate,
+            &self.well,
+            &self.control_role,
+            &self.operator,
+            &self.cytometer,
+            &self.panel,
+        ]
     }
 }
 
@@ -1011,6 +1133,7 @@ struct WorkspaceSampleSpec {
     id: String,
     display_name: String,
     group_label: String,
+    metadata: SampleMetadata,
     source: WorkspaceSampleSource,
     source_data_set_index: usize,
     integrity: Option<WorkspaceSampleIntegrity>,
@@ -1087,6 +1210,7 @@ impl DesktopSession {
                 source_path: None,
                 source_data_set_index: 0,
                 group_label: default_group_label(),
+                metadata: SampleMetadata::default(),
             },
         );
         let mut command_logs = BTreeMap::new();
@@ -1853,7 +1977,7 @@ impl DesktopSession {
             Ok(stats) => stats,
             Err(error) => return error_json_value(error.to_string()),
         };
-        let csv = population_stats_csv(&stats);
+        let csv = population_stats_csv(&stats, &self.sample_info);
 
         if let Err(error) = fs::write(export_path, csv) {
             return error_json_value(format!(
@@ -2024,7 +2148,7 @@ impl DesktopSession {
             stats.extend(sample_stats);
         }
 
-        let csv = population_stats_csv(&stats);
+        let csv = population_stats_csv(&stats, &self.sample_info);
         if let Err(error) = fs::write(export_path, csv) {
             return error_json_value(format!(
                 "failed to write batch stats export '{}': {error}",
@@ -2220,6 +2344,25 @@ impl DesktopSession {
             .unwrap_or_else(|message| error_json_value(message))
     }
 
+    fn set_sample_metadata_from_json(&mut self, sample_id: &str, metadata_json: &str) -> JsonValue {
+        let value = match JsonValue::parse(metadata_json) {
+            Ok(value) => value,
+            Err(error) => return error_json_value(error.to_string()),
+        };
+        let metadata = match SampleMetadata::from_json_value(&value) {
+            Ok(metadata) => metadata,
+            Err(message) => return error_json_value(message),
+        };
+        let info = match self.sample_info.get_mut(sample_id) {
+            Some(info) => info,
+            None => return error_json_value(format!("unknown sample '{sample_id}'")),
+        };
+        info.metadata = metadata;
+        self.clear_comparison_cache();
+        self.snapshot_value()
+            .unwrap_or_else(|message| error_json_value(message))
+    }
+
     fn active_command_log(&self) -> Result<&CommandLog, String> {
         self.command_log_for_sample(&self.sample_id)
     }
@@ -2364,6 +2507,7 @@ impl DesktopSession {
             hasher.update_str(info.source_path.as_deref().unwrap_or(""));
             hasher.update_u64(info.source_data_set_index as u64);
             hasher.update_str(&info.group_label);
+            hasher.update_u64(info.metadata.stable_hash());
             hasher.update_u64(self.command_log_for_sample(sample_id)?.execution_hash());
             hasher.update_u64(self.analysis_log_for_sample(sample_id)?.execution_hash());
         }
@@ -2458,6 +2602,7 @@ impl DesktopSession {
                     display_name: sample_info.display_name.clone(),
                     source_path: sample_info.source_path.clone(),
                     group_label: sample_info.group_label.clone(),
+                    metadata: sample_info.metadata.clone(),
                     is_active_sample: sample_id == &self.sample_id,
                     status: "available".to_string(),
                     matched_events: Some(stats.matched_events),
@@ -2483,6 +2628,7 @@ impl DesktopSession {
                     display_name: sample_info.display_name.clone(),
                     source_path: sample_info.source_path.clone(),
                     group_label: sample_info.group_label.clone(),
+                    metadata: sample_info.metadata.clone(),
                     is_active_sample: sample_id == &self.sample_id,
                     status: "missing".to_string(),
                     matched_events: None,
@@ -2641,6 +2787,7 @@ impl DesktopSession {
                     "group_label",
                     JsonValue::String(target_info.group_label.clone()),
                 ),
+                ("metadata", target_info.metadata.to_json_value()),
                 ("status", JsonValue::String(status_message.0)),
                 ("message", JsonValue::String(status_message.1)),
             ]));
@@ -2817,6 +2964,7 @@ impl ImportedSession {
                     data_set_count,
                     &acquisition,
                 );
+                let metadata = SampleMetadata::from_acquisition(&acquisition);
                 let sample = parsed
                     .into_sample_frame(sample_id.clone())
                     .map_err(|error| {
@@ -2850,6 +2998,7 @@ impl ImportedSession {
                         source_path: Some(path.clone()),
                         source_data_set_index: data_set_index,
                         group_label: default_group_label(),
+                        metadata,
                     },
                 );
                 command_logs.insert(sample_id.clone(), CommandLog::new());
@@ -2910,6 +3059,7 @@ impl ImportedSession {
                     source_path: spec.source.path().map(str::to_string),
                     source_data_set_index: spec.source_data_set_index,
                     group_label: normalize_group_label(&spec.group_label),
+                    metadata: spec.metadata.clone(),
                 },
             );
         }
@@ -3191,6 +3341,10 @@ impl WorkspaceSampleSpec {
             .and_then(JsonValue::as_str)
             .map(normalize_group_label)
             .unwrap_or_else(default_group_label);
+        let metadata = match value.get("metadata") {
+            Some(JsonValue::Null) | None => SampleMetadata::default(),
+            Some(value) => SampleMetadata::from_json_value(value)?,
+        };
         let source_kind = value
             .get("source_kind")
             .and_then(JsonValue::as_str)
@@ -3233,6 +3387,7 @@ impl WorkspaceSampleSpec {
             id,
             display_name,
             group_label,
+            metadata,
             source,
             source_data_set_index,
             integrity: match value.get("integrity") {
@@ -3748,6 +3903,35 @@ pub extern "C" fn flowjoish_desktop_session_set_sample_group_label(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn flowjoish_desktop_session_set_sample_metadata_json(
+    session: *mut DesktopSession,
+    sample_id: *const c_char,
+    metadata_json: *const c_char,
+) -> *mut c_char {
+    if sample_id.is_null() {
+        return payload_to_ptr(
+            error_json_value("sample metadata sample_id pointer was null").stringify_canonical(),
+        );
+    }
+    if metadata_json.is_null() {
+        return payload_to_ptr(
+            error_json_value("sample metadata json pointer was null").stringify_canonical(),
+        );
+    }
+
+    let sample_id = unsafe { CStr::from_ptr(sample_id) };
+    let metadata_json = unsafe { CStr::from_ptr(metadata_json) };
+    match (sample_id.to_str(), metadata_json.to_str()) {
+        (Ok(sample_id), Ok(metadata_json)) => with_session_payload(session, |session| {
+            Ok(session.set_sample_metadata_from_json(sample_id, metadata_json))
+        }),
+        (Err(error), _) | (_, Err(error)) => {
+            payload_to_ptr(error_json_value(error.to_string()).stringify_canonical())
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn flowjoish_desktop_session_free(ptr: *mut DesktopSession) {
     if ptr.is_null() {
         return;
@@ -3872,6 +4056,7 @@ fn sample_json(
             "group_label",
             JsonValue::String(sample_info.group_label.clone()),
         ),
+        ("metadata", sample_info.metadata.to_json_value()),
         (
             "source_path",
             match &sample_info.source_path {
@@ -4710,6 +4895,7 @@ fn workspace_sample_json(
             "group_label",
             JsonValue::String(sample_info.group_label.clone()),
         ),
+        ("metadata", sample_info.metadata.to_json_value()),
         (
             "source_kind",
             JsonValue::String(source.kind_name().to_string()),
@@ -4838,6 +5024,7 @@ fn samples_json(
                     ("id", JsonValue::String(sample_id.clone())),
                     ("display_name", JsonValue::String(info.display_name.clone())),
                     ("group_label", JsonValue::String(info.group_label.clone())),
+                    ("metadata", info.metadata.to_json_value()),
                     (
                         "source_path",
                         match &info.source_path {
@@ -5031,18 +5218,33 @@ fn commands_json(log: &CommandLog) -> JsonValue {
     )
 }
 
-fn population_stats_csv(stats: &[PopulationStats]) -> String {
-    let mut output = String::from(
-        "sample_id,population_key,population_id,parent_population,matched_events,parent_events,frequency_of_all,frequency_of_parent,channel,mean,median,geometric_mean,p5,p95,cv\n",
-    );
+fn population_stats_csv(
+    stats: &[PopulationStats],
+    sample_info: &BTreeMap<String, DesktopSampleInfo>,
+) -> String {
+    let mut output = String::from("sample_id,display_name,group_label,");
+    output.push_str(&metadata_csv_header());
+    output.push_str(",population_key,population_id,parent_population,matched_events,parent_events,frequency_of_all,frequency_of_parent,channel,mean,median,geometric_mean,p5,p95,cv\n");
+    let empty_metadata = SampleMetadata::default();
     for population in stats {
+        let info = sample_info.get(&population.sample_id);
+        let display_name = info
+            .map(|info| info.display_name.as_str())
+            .unwrap_or(&population.sample_id);
+        let group_label = info
+            .map(|info| info.group_label.as_str())
+            .unwrap_or("Ungrouped");
+        let metadata = info.map(|info| &info.metadata).unwrap_or(&empty_metadata);
         let key = stats_key(&population.population_id);
         let parent_population = population.parent_population.as_deref().unwrap_or("");
         for channel in &population.channel_stats {
             let _ = writeln!(
                 output,
-                "{},{},{},{},{},{},{:.6},{:.6},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{:.6},{:.6},{},{},{},{},{},{},{}",
                 csv_field(&population.sample_id),
+                csv_field(display_name),
+                csv_field(group_label),
+                metadata_csv_fields(metadata),
                 csv_field(&key),
                 csv_field(&population.population_id),
                 csv_field(parent_population),
@@ -5068,6 +5270,7 @@ fn population_comparison_row_json(row: PopulationComparisonRow) -> JsonValue {
         ("sample_id", JsonValue::String(row.sample_id)),
         ("display_name", JsonValue::String(row.display_name)),
         ("group_label", JsonValue::String(row.group_label)),
+        ("metadata", row.metadata.to_json_value()),
         (
             "source_path",
             match row.source_path {
@@ -5181,12 +5384,14 @@ fn population_comparison_csv(
     rows: &[PopulationComparisonRow],
 ) -> String {
     let mut output = String::from(
-        "population_key,population_id,active_sample_id,active_group_label,sample_id,display_name,group_label,source_path,status,is_active_sample,matched_events,parent_events,frequency_of_all,frequency_of_parent,delta_frequency_of_all,delta_frequency_of_parent\n",
+        "population_key,population_id,active_sample_id,active_group_label,sample_id,display_name,group_label,",
     );
+    output.push_str(&metadata_csv_header());
+    output.push_str(",source_path,status,is_active_sample,matched_events,parent_events,frequency_of_all,frequency_of_parent,delta_frequency_of_all,delta_frequency_of_parent\n");
     for row in rows {
         let _ = writeln!(
             output,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             csv_field(population_key),
             csv_field(population_id),
             csv_field(active_sample_id),
@@ -5194,6 +5399,7 @@ fn population_comparison_csv(
             csv_field(&row.sample_id),
             csv_field(&row.display_name),
             csv_field(&row.group_label),
+            metadata_csv_fields(&row.metadata),
             csv_field(row.source_path.as_deref().unwrap_or("")),
             csv_field(&row.status),
             row.is_active_sample,
@@ -5277,6 +5483,7 @@ fn gate_template_document_json(
             "source_group_label",
             JsonValue::String(source_info.group_label.clone()),
         ),
+        ("source_metadata", source_info.metadata.to_json_value()),
         (
             "command_count",
             JsonValue::Number(command_log.records().len() as f64),
@@ -5323,12 +5530,14 @@ fn population_derived_metric_csv(
     rows: &[PopulationComparisonRow],
 ) -> String {
     let mut output = String::from(
-        "population_key,population_id,active_sample_id,metric_kind,metric_label,sample_id,display_name,group_label,status,is_active_sample,value,delta_value,message\n",
+        "population_key,population_id,active_sample_id,metric_kind,metric_label,sample_id,display_name,group_label,",
     );
+    output.push_str(&metadata_csv_header());
+    output.push_str(",status,is_active_sample,value,delta_value,message\n");
     for row in rows {
         let _ = writeln!(
             output,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             csv_field(population_key),
             csv_field(population_id),
             csv_field(active_sample_id),
@@ -5337,6 +5546,7 @@ fn population_derived_metric_csv(
             csv_field(&row.sample_id),
             csv_field(&row.display_name),
             csv_field(&row.group_label),
+            metadata_csv_fields(&row.metadata),
             csv_field(&row.derived_metric_status),
             row.is_active_sample,
             csv_number(row.derived_metric_value),
@@ -5345,6 +5555,19 @@ fn population_derived_metric_csv(
         );
     }
     output
+}
+
+fn metadata_csv_header() -> String {
+    SampleMetadata::FIELDS.join(",")
+}
+
+fn metadata_csv_fields(metadata: &SampleMetadata) -> String {
+    metadata
+        .csv_values()
+        .into_iter()
+        .map(csv_field)
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn csv_field(value: &str) -> String {
@@ -5389,6 +5612,10 @@ fn normalize_group_label(value: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+fn normalize_metadata_text(value: &str) -> String {
+    value.trim().to_string()
 }
 
 fn stats_key(population_id: &str) -> String {
@@ -9440,6 +9667,20 @@ mod tests {
         let viewed = session.dispatch_json(&view_payload);
         let _ = session.set_sample_group_label("save-alpha", "Control");
         let _ = session.set_sample_group_label("save-beta", "Treated");
+        let metadata_payload = JsonValue::object([
+            ("treatment", JsonValue::String("Drug A".to_string())),
+            ("timepoint", JsonValue::String("24h".to_string())),
+            ("donor", JsonValue::String("D-17".to_string())),
+            ("replicate", JsonValue::String("2".to_string())),
+            ("plate", JsonValue::String("Plate 1".to_string())),
+            ("well", JsonValue::String("B03".to_string())),
+            ("control_role", JsonValue::String("treated".to_string())),
+            ("operator", JsonValue::String("Core Tech".to_string())),
+            ("cytometer", JsonValue::String("Aurora".to_string())),
+            ("panel", JsonValue::String("T cell activation".to_string())),
+        ])
+        .stringify_canonical();
+        let _ = session.set_sample_metadata_from_json("save-beta", &metadata_payload);
         let derived_metric_payload = JsonValue::object([
             ("kind", JsonValue::String("mean_ratio".to_string())),
             ("numerator_channel", JsonValue::String("FL2".to_string())),
@@ -9491,6 +9732,30 @@ mod tests {
                 .and_then(|sample| sample.get("group_label"))
                 .and_then(JsonValue::as_str),
             Some("Treated")
+        );
+        assert_eq!(
+            loaded
+                .get("sample")
+                .and_then(|sample| sample.get("metadata"))
+                .and_then(|metadata| metadata.get("treatment"))
+                .and_then(JsonValue::as_str),
+            Some("Drug A")
+        );
+        assert_eq!(
+            loaded
+                .get("sample")
+                .and_then(|sample| sample.get("metadata"))
+                .and_then(|metadata| metadata.get("well"))
+                .and_then(JsonValue::as_str),
+            Some("B03")
+        );
+        assert_eq!(
+            loaded
+                .get("sample")
+                .and_then(|sample| sample.get("metadata"))
+                .and_then(|metadata| metadata.get("panel"))
+                .and_then(JsonValue::as_str),
+            Some("T cell activation")
         );
         assert_eq!(
             loaded
@@ -9832,9 +10097,10 @@ mod tests {
 
         let exported = fs::read_to_string(&export_path).expect("read stats export");
         assert!(exported.starts_with(
-            "sample_id,population_key,population_id,parent_population,matched_events,parent_events,frequency_of_all,frequency_of_parent,channel,mean,median,geometric_mean,p5,p95,cv\n"
+            "sample_id,display_name,group_label,treatment,timepoint,donor,replicate,plate,well,control_role,operator,cytometer,panel,population_key,population_id,parent_population,matched_events,parent_events,frequency_of_all,frequency_of_parent,channel,mean,median,geometric_mean,p5,p95,cv\n"
         ));
-        assert!(exported.contains("desktop-demo,__all__,All Events,"));
+        assert!(exported.contains("desktop-demo,Demo Sample,Ungrouped"));
+        assert!(exported.contains(",__all__,All Events,"));
         assert!(exported.contains(",FSC-A,"));
 
         let _ = fs::remove_file(export_path);
@@ -10169,6 +10435,21 @@ mod tests {
         let _ = session.dispatch_json(&gate);
         let _ = session.set_sample_group_label("compare-alpha", "Control");
         let _ = session.set_sample_group_label("compare-beta", "Treated");
+        let comparison_metadata_payload = JsonValue::object([
+            ("treatment", JsonValue::String("DMSO".to_string())),
+            ("timepoint", JsonValue::String("Day 2".to_string())),
+            ("donor", JsonValue::String("Donor 1".to_string())),
+            ("replicate", JsonValue::String("A".to_string())),
+            ("plate", JsonValue::String("Plate 7".to_string())),
+            ("well", JsonValue::String("A01".to_string())),
+            ("control_role", JsonValue::String("vehicle".to_string())),
+            ("operator", JsonValue::String("Tech A".to_string())),
+            ("cytometer", JsonValue::String("FACSymphony".to_string())),
+            ("panel", JsonValue::String("CD3/CD4".to_string())),
+        ])
+        .stringify_canonical();
+        let _ =
+            session.set_sample_metadata_from_json("compare-alpha", &comparison_metadata_payload);
         let derived_metric_payload = JsonValue::object([
             ("kind", JsonValue::String("positive_fraction".to_string())),
             ("channel", JsonValue::String("CD3".to_string())),
@@ -10205,6 +10486,13 @@ mod tests {
         assert_eq!(
             rows[0].get("status").and_then(JsonValue::as_str),
             Some("available")
+        );
+        assert_eq!(
+            rows[0]
+                .get("metadata")
+                .and_then(|metadata| metadata.get("treatment"))
+                .and_then(JsonValue::as_str),
+            Some("DMSO")
         );
         assert_eq!(
             rows[0]
@@ -11110,7 +11398,7 @@ mod tests {
 
         let exported = fs::read_to_string(&export_path).expect("read population comparison export");
         assert!(exported.starts_with(
-            "population_key,population_id,active_sample_id,active_group_label,sample_id,display_name,group_label,source_path,status,is_active_sample,matched_events,parent_events,frequency_of_all,frequency_of_parent,delta_frequency_of_all,delta_frequency_of_parent\n"
+            "population_key,population_id,active_sample_id,active_group_label,sample_id,display_name,group_label,treatment,timepoint,donor,replicate,plate,well,control_role,operator,cytometer,panel,source_path,status,is_active_sample,matched_events,parent_events,frequency_of_all,frequency_of_parent,delta_frequency_of_all,delta_frequency_of_parent\n"
         ));
         assert!(exported.contains("lymphocytes"));
         assert!(exported.contains("comparison-export-alpha"));
@@ -11313,7 +11601,7 @@ mod tests {
 
         let exported = fs::read_to_string(&export_path).expect("read derived metric export");
         assert!(exported.starts_with(
-            "population_key,population_id,active_sample_id,metric_kind,metric_label,sample_id,display_name,group_label,status,is_active_sample,value,delta_value,message\n"
+            "population_key,population_id,active_sample_id,metric_kind,metric_label,sample_id,display_name,group_label,treatment,timepoint,donor,replicate,plate,well,control_role,operator,cytometer,panel,status,is_active_sample,value,delta_value,message\n"
         ));
         assert!(exported.contains("positive_fraction"));
         assert!(exported.contains("derived-metric-alpha"));

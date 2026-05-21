@@ -93,6 +93,17 @@ public:
     Q_INVOKABLE void loadWorkspaceBundle();
     Q_INVOKABLE bool loadWorkspaceBundlePath(const QString &path);
     Q_INVOKABLE bool setActiveSampleGroupLabel(const QString &groupLabel);
+    Q_INVOKABLE bool setActiveSampleMetadata(
+        const QString &treatment,
+        const QString &timepoint,
+        const QString &donor,
+        const QString &replicate,
+        const QString &plate,
+        const QString &well,
+        const QString &controlRole,
+        const QString &operatorName,
+        const QString &cytometer,
+        const QString &panel);
     Q_INVOKABLE bool setDerivedMetricPositiveFraction(const QString &channel, double threshold);
     Q_INVOKABLE bool setDerivedMetricMedianSignal(const QString &channel);
     Q_INVOKABLE bool setDerivedMetricGeometricMeanSignal(const QString &channel);

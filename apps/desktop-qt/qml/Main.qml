@@ -24,6 +24,21 @@ ApplicationWindow {
     property bool figureExportInProgress: false
     property bool showPlotViewEditors: false
 
+    function sampleMetadataSummary(metadata) {
+        var parts = []
+        if (metadata) {
+            if (metadata.treatment)
+                parts.push(metadata.treatment)
+            if (metadata.timepoint)
+                parts.push(metadata.timepoint)
+            if (metadata.donor)
+                parts.push("Donor " + metadata.donor)
+            if (metadata.panel)
+                parts.push(metadata.panel)
+        }
+        return parts.length > 0 ? parts.join(" • ") : "Metadata: not set"
+    }
+
     function transformIndex(kind) {
         if (kind === "signed_log10")
             return 1
@@ -684,6 +699,130 @@ ApplicationWindow {
                                 }
                             }
 
+                            Column {
+                                id: sampleMetadataEditor
+                                width: parent.width
+                                spacing: 8
+                                property var metadata: desktopController.sample.metadata || ({})
+
+                                Text {
+                                    text: "Sample Metadata"
+                                    color: "#2e2216"
+                                    font.pixelSize: 15
+                                    font.weight: Font.Medium
+                                }
+
+                                Text {
+                                    width: parent.width
+                                    text: "Capture assay context for batch review, exports, and portable analysis packages."
+                                    color: "#6d5941"
+                                    font.pixelSize: 12
+                                    wrapMode: Text.WordWrap
+                                }
+
+                                GridLayout {
+                                    width: parent.width
+                                    columns: 2
+                                    columnSpacing: 8
+                                    rowSpacing: 8
+
+                                    TextField {
+                                        id: metadataTreatmentField
+                                        Layout.fillWidth: true
+                                        text: sampleMetadataEditor.metadata.treatment || ""
+                                        placeholderText: "Treatment"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: metadataTimepointField
+                                        Layout.fillWidth: true
+                                        text: sampleMetadataEditor.metadata.timepoint || ""
+                                        placeholderText: "Timepoint"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: metadataDonorField
+                                        Layout.fillWidth: true
+                                        text: sampleMetadataEditor.metadata.donor || ""
+                                        placeholderText: "Donor"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: metadataReplicateField
+                                        Layout.fillWidth: true
+                                        text: sampleMetadataEditor.metadata.replicate || ""
+                                        placeholderText: "Replicate"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: metadataPlateField
+                                        Layout.fillWidth: true
+                                        text: sampleMetadataEditor.metadata.plate || ""
+                                        placeholderText: "Plate"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: metadataWellField
+                                        Layout.fillWidth: true
+                                        text: sampleMetadataEditor.metadata.well || ""
+                                        placeholderText: "Well"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: metadataControlRoleField
+                                        Layout.fillWidth: true
+                                        text: sampleMetadataEditor.metadata.control_role || ""
+                                        placeholderText: "Control role"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: metadataOperatorField
+                                        Layout.fillWidth: true
+                                        text: sampleMetadataEditor.metadata["operator"] || ""
+                                        placeholderText: "Operator"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: metadataCytometerField
+                                        Layout.fillWidth: true
+                                        text: sampleMetadataEditor.metadata.cytometer || ""
+                                        placeholderText: "Cytometer"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: metadataPanelField
+                                        Layout.fillWidth: true
+                                        text: sampleMetadataEditor.metadata.panel || ""
+                                        placeholderText: "Panel"
+                                        selectByMouse: true
+                                    }
+                                }
+
+                                Button {
+                                    text: "Apply Metadata"
+                                    onClicked: desktopController.setActiveSampleMetadata(
+                                                   metadataTreatmentField.text,
+                                                   metadataTimepointField.text,
+                                                   metadataDonorField.text,
+                                                   metadataReplicateField.text,
+                                                   metadataPlateField.text,
+                                                   metadataWellField.text,
+                                                   metadataControlRoleField.text,
+                                                   metadataOperatorField.text,
+                                                   metadataCytometerField.text,
+                                                   metadataPanelField.text)
+                                }
+                            }
+
                             Repeater {
                                 model: desktopController.samples
 
@@ -697,7 +836,7 @@ ApplicationWindow {
                                     border.color: modelData.id === desktopController.selectedSampleId
                                                   ? "#6f8a7b"
                                                   : "#dcc8a0"
-                                    implicitHeight: 92
+                                    implicitHeight: 108
 
                                     MouseArea {
                                         anchors.fill: parent
@@ -727,6 +866,14 @@ ApplicationWindow {
                                             text: "Group: " + (modelData.group_label || "Ungrouped")
                                             color: "#6d5941"
                                             font.pixelSize: 13
+                                        }
+
+                                        Text {
+                                            width: parent.width
+                                            text: window.sampleMetadataSummary(modelData.metadata || ({}))
+                                            color: "#6d5941"
+                                            font.pixelSize: 12
+                                            elide: Text.ElideRight
                                         }
 
                                         Text {

@@ -235,6 +235,7 @@ Expected result:
 - the current gate command log is copied onto the other loaded samples
 - saved gate templates can be reused in another compatible session without bundling raw sample data
 - you can type cohort labels such as `Control` and `Treated` into the `Active Sample Group` field as you switch samples
+- you can fill `Sample Metadata` fields such as treatment, timepoint, donor, replicate, plate, well, control role, operator, cytometer, and panel so exported tables carry the assay context with each sample
 - those samples become immediately ready for the same population stats workflow
 - the `Cross-Sample Comparison` panel shows the selected population side by side, marking the active sample as the baseline
 - the `Cross-Sample Comparison` panel also reports the active derived metric for each sample
@@ -244,6 +245,7 @@ Expected result:
 - you can click `Export Derived Metric CSV` to save just the selected population's derived-metric values
 - you can click `Export Cohort Summary CSV` to save the grouped cohort summary
 - you can then click `Export Batch Stats CSV` to write one grouped table across all loaded samples
+- CSV exports include the structured metadata columns, which makes downstream review in R, Python, Excel, or a core report less dependent on filenames and memory
 
 ## Step 14. Use Undo and Redo
 
