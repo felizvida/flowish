@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+No unreleased changes yet.
+
+## v0.4.0 - 2026-05-21
+
 ### Highlights
 
 - Added replayable plot panning for scatter and histogram panels through the Qt/QML `Pan Tool`

@@ -27,7 +27,7 @@ Today, Parallax is an early but real workstation shell. You can launch the deskt
 - [Real-World Testing](docs/REAL_WORLD_TESTING.md)
 - [Deployment Guide](docs/DEPLOYMENT.md)
 - [Operations Guide](docs/OPERATIONS.md)
-- [Release Notes](docs/releases/v0.3.0.md)
+- [Release Notes](docs/releases/v0.4.0.md)
 - [Architecture Decision Record](docs/architecture/adr-0001-rust-qt-rust-backend.md)
 
 ## Current Capabilities
