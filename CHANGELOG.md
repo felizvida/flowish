@@ -17,7 +17,9 @@
 - Added FCS parser support for fixed-width ASCII event payloads, including ASCII files that omit `$BYTEORD`
 - Added tolerant FCS metadata keyword lookup for lowercase or no-dollar standard keywords
 - Added FCS DATA offset reconciliation that falls back to valid `$BEGINDATA`/`$ENDDATA` TEXT offsets when header offsets are stale or too short
-- Added explicit `$NEXTDATA` detection so multi-data-set FCS files fail loudly instead of silently importing only the first data set
+- Added explicit `$NEXTDATA` detection and CLI reporting so follow-on FCS data-set offsets are visible during inspection
+- Added typed FCS channel scale metadata parsing for `$PnE` amplification and `$PnG` gain, with CLI JSON reporting
+- Added stale-binary detection to the real-world FCS corpus runner so parser changes are validated against current sources
 
 ## v0.1.2 - 2026-03-20
 

@@ -14,7 +14,11 @@ fn inspect_fcs_json_emits_structured_output() {
         build_test_fcs(
             vec!["FSC-A", "SSC-A"],
             vec![vec![1.0, 2.0], vec![3.0, 4.0]],
-            Some(("SPILLOVER", "2,FSC-A,SSC-A,1,0.1,0.2,1")),
+            vec![
+                ("SPILLOVER", "2,FSC-A,SSC-A,1,0.1,0.2,1"),
+                ("$P1E", "4.5,1"),
+                ("$P1G", "2.25"),
+            ],
         ),
     )
     .expect("write temp fcs file");
@@ -55,6 +59,10 @@ fn inspect_fcs_json_emits_structured_output() {
         parsed.get("byte_order").and_then(JsonValue::as_str),
         Some("Little")
     );
+    assert!(matches!(
+        parsed.get("next_data_offset"),
+        Some(JsonValue::Null)
+    ));
 
     let compensation = parsed
         .get("compensation")
@@ -67,6 +75,28 @@ fn inspect_fcs_json_emits_structured_output() {
     assert_eq!(
         compensation.get("dimension").and_then(JsonValue::as_u64),
         Some(2)
+    );
+
+    let channels = parsed
+        .get("channels")
+        .and_then(JsonValue::as_array)
+        .expect("channels array");
+    let first_channel = channels[0].as_object().expect("first channel object");
+    let amplification = first_channel
+        .get("amplification")
+        .and_then(JsonValue::as_object)
+        .expect("amplification object");
+    assert_eq!(
+        amplification.get("decades").and_then(JsonValue::as_f64),
+        Some(4.5)
+    );
+    assert_eq!(
+        amplification.get("zero_offset").and_then(JsonValue::as_f64),
+        Some(1.0)
+    );
+    assert_eq!(
+        first_channel.get("gain").and_then(JsonValue::as_f64),
+        Some(2.25)
     );
 }
 
@@ -84,7 +114,7 @@ fn unique_temp_path(prefix: &str) -> PathBuf {
 fn build_test_fcs(
     channels: Vec<&str>,
     rows: Vec<Vec<f64>>,
-    extra_metadata: Option<(&str, &str)>,
+    extra_metadata: Vec<(&str, &str)>,
 ) -> Vec<u8> {
     let delimiter = '/';
     let event_count = rows.len();
@@ -105,7 +135,7 @@ fn build_test_fcs(
         metadata.push((format!("$P{channel_index}R"), "262144".to_string()));
     }
 
-    if let Some((key, value)) = extra_metadata {
+    for (key, value) in extra_metadata {
         metadata.push((key.to_string(), value.to_string()));
     }
 

@@ -17,7 +17,8 @@ The suite lives in:
 - parser regression coverage for fixed-width ASCII event payloads, including ASCII files without `$BYTEORD`
 - parser regression coverage for lowercase and no-dollar standard metadata keywords
 - parser regression coverage for stale header DATA offsets that must fall back to valid `$BEGINDATA`/`$ENDDATA` TEXT offsets
-- parser regression coverage for nonzero `$NEXTDATA`, which is rejected explicitly until full multi-data-set loading is implemented
+- parser regression coverage for nonzero `$NEXTDATA`, which is reported explicitly until full multi-data-set loading is implemented
+- parser regression coverage for typed `$PnE` channel amplification and `$PnG` gain metadata surfaced through CLI JSON
 - current compatibility target: `39/39` files pass under `--require-all-pass`
 
 The manifest stores, for every dataset:
@@ -86,6 +87,7 @@ The suite is local-first.
 - If a verified cache file already exists, it is reused.
 - If a local source checkout is available, the file is copied into the cache.
 - If neither exists, the runner downloads the pinned raw GitHub URL.
+- If `target/debug/flowjoish-cli` exists but is older than the parser or CLI sources, the runner falls back to `cargo run` so the corpus validates current code.
 
 Cached binaries live under `testdata/.cache/real_world_fcs` and are gitignored.
 

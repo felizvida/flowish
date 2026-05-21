@@ -27,6 +27,16 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MANIFEST = REPO_ROOT / "testdata" / "real_world_fcs_manifest.json"
 DEFAULT_CACHE_DIR = REPO_ROOT / "testdata" / ".cache" / "real_world_fcs"
 DEFAULT_CLI = REPO_ROOT / "target" / "debug" / "flowjoish-cli"
+CLI_STALENESS_ROOTS = [
+    REPO_ROOT / "crates" / "flowjoish-cli" / "src",
+    REPO_ROOT / "crates" / "flowjoish-fcs" / "src",
+]
+CLI_STALENESS_FILES = [
+    REPO_ROOT / "Cargo.lock",
+    REPO_ROOT / "Cargo.toml",
+    REPO_ROOT / "crates" / "flowjoish-cli" / "Cargo.toml",
+    REPO_ROOT / "crates" / "flowjoish-fcs" / "Cargo.toml",
+]
 AUTO_SOURCE_ROOTS = {
     "fcsparser": Path("/tmp/fcsparser"),
     "flowio": Path("/tmp/flowio"),
@@ -191,7 +201,7 @@ def verify_cached_hash(path: Path, expected_hash: str, dataset_id: str) -> None:
 
 
 def run_cli(cli_path: Path, dataset_path: Path) -> subprocess.CompletedProcess[str]:
-    if cli_path.exists():
+    if cli_path.exists() and not cli_binary_is_stale(cli_path):
         result = subprocess.run(
             [str(cli_path), "inspect-fcs-json", str(dataset_path)],
             text=True,
@@ -215,6 +225,23 @@ def run_cli(cli_path: Path, dataset_path: Path) -> subprocess.CompletedProcess[s
         text=True,
         capture_output=True,
     )
+
+
+def cli_binary_is_stale(cli_path: Path) -> bool:
+    try:
+        cli_mtime = cli_path.stat().st_mtime
+    except FileNotFoundError:
+        return True
+
+    source_mtimes = []
+    for path in CLI_STALENESS_FILES:
+        if path.exists():
+            source_mtimes.append(path.stat().st_mtime)
+    for root in CLI_STALENESS_ROOTS:
+        if root.exists():
+            source_mtimes.extend(path.stat().st_mtime for path in root.rglob("*.rs"))
+
+    return bool(source_mtimes) and cli_mtime < max(source_mtimes)
 
 
 def should_fallback_to_cargo(result: subprocess.CompletedProcess[str]) -> bool:

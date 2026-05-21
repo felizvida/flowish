@@ -16,13 +16,21 @@ pub struct FcsHeader {
     pub analysis_end: Option<usize>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FcsChannel {
     pub index: usize,
     pub short_name: String,
     pub long_name: Option<String>,
     pub bits: Option<u32>,
     pub range: Option<u64>,
+    pub amplification: Option<FcsAmplification>,
+    pub gain: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FcsAmplification {
+    pub decades: f64,
+    pub zero_offset: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +49,7 @@ pub struct FcsFile {
     pub parameter_count: usize,
     pub data_type: char,
     pub byte_order: Endianness,
+    pub next_data_offset: Option<usize>,
     pub events: Vec<Vec<f64>>,
 }
 
@@ -119,11 +128,7 @@ pub fn parse(bytes: &[u8]) -> Result<FcsFile, FcsError> {
             "unsupported FCS mode '{mode}', only list mode is supported"
         )));
     }
-    if let Some(offset) = next_data_offset(&metadata)? {
-        return Err(FcsError::Unsupported(format!(
-            "multiple FCS data sets via $NEXTDATA={offset} are not supported yet"
-        )));
-    }
+    let next_data_offset = next_data_offset(&metadata)?;
 
     let channels = parse_channels(&metadata, parameter_count)?;
     let compensation = parse_compensation(&metadata)?;
@@ -154,6 +159,7 @@ pub fn parse(bytes: &[u8]) -> Result<FcsFile, FcsError> {
         parameter_count,
         data_type,
         byte_order,
+        next_data_offset,
         events,
     })
 }
@@ -527,15 +533,66 @@ fn parse_channels(
             let long_name = metadata_value(metadata, &format!("$P{index}S")).map(str::to_string);
             let bits = optional_u32(metadata, &format!("$P{index}B"))?;
             let range = optional_u64(metadata, &format!("$P{index}R"))?;
+            let amplification = optional_amplification(metadata, &format!("$P{index}E"))?;
+            let gain = optional_f64(metadata, &format!("$P{index}G"))?;
             Ok(FcsChannel {
                 index,
                 short_name,
                 long_name,
                 bits,
                 range,
+                amplification,
+                gain,
             })
         })
         .collect()
+}
+
+fn optional_amplification(
+    metadata: &BTreeMap<String, String>,
+    key: &str,
+) -> Result<Option<FcsAmplification>, FcsError> {
+    let Some(value) = metadata_value(metadata, key) else {
+        return Ok(None);
+    };
+    let tokens = value.split(',').map(str::trim).collect::<Vec<_>>();
+    if tokens.len() != 2 || tokens.iter().any(|token| token.is_empty()) {
+        return Err(FcsError::InvalidText(format!(
+            "invalid amplification metadata '{key}'"
+        )));
+    }
+
+    let decades = parse_finite_f64(tokens[0], key)?;
+    let zero_offset = parse_finite_f64(tokens[1], key)?;
+    if decades < 0.0 || zero_offset < 0.0 {
+        return Err(FcsError::InvalidText(format!(
+            "invalid negative amplification metadata '{key}'"
+        )));
+    }
+
+    Ok(Some(FcsAmplification {
+        decades,
+        zero_offset,
+    }))
+}
+
+fn optional_f64(metadata: &BTreeMap<String, String>, key: &str) -> Result<Option<f64>, FcsError> {
+    match metadata_value(metadata, key) {
+        Some(value) => parse_finite_f64(value.trim(), key).map(Some),
+        None => Ok(None),
+    }
+}
+
+fn parse_finite_f64(value: &str, key: &str) -> Result<f64, FcsError> {
+    let parsed = value
+        .parse::<f64>()
+        .map_err(|_| FcsError::InvalidText(format!("invalid numeric metadata '{key}'")))?;
+    if !parsed.is_finite() {
+        return Err(FcsError::InvalidText(format!(
+            "non-finite numeric metadata '{key}'"
+        )));
+    }
+    Ok(parsed)
 }
 
 fn parse_compensation(
@@ -1028,7 +1085,7 @@ fn read_f64(bytes: &[u8], endianness: Endianness) -> Result<f64, FcsError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CompensationMatrix, Endianness, FcsError, parse};
+    use super::{CompensationMatrix, Endianness, FcsAmplification, parse};
 
     #[test]
     fn parses_channels_metadata_and_compensation() {
@@ -1077,12 +1134,32 @@ mod tests {
     }
 
     #[test]
-    fn rejects_multiple_data_sets_instead_of_silently_importing_first() {
+    fn parses_channel_amplification_and_gain_metadata() {
+        let bytes = build_test_fcs_with_extra_metadata(
+            vec!["FL1-A"],
+            vec![vec![1.0]],
+            vec![("$P1E", "4.5,1"), ("$P1G", "2.25")],
+        );
+
+        let parsed = parse(&bytes).expect("channel scale metadata fcs");
+        assert_eq!(
+            parsed.channels[0].amplification,
+            Some(FcsAmplification {
+                decades: 4.5,
+                zero_offset: 1.0
+            })
+        );
+        assert_eq!(parsed.channels[0].gain, Some(2.25));
+    }
+
+    #[test]
+    fn reports_multiple_data_set_offset_without_blocking_first_data_set() {
         let mut bytes = build_test_fcs(vec!["FSC-A"], vec![vec![1.0]], None);
         replace_all_ascii(&mut bytes, "/$NEXTDATA/0/", "/$NEXTDATA/1/");
 
-        let error = parse(&bytes).expect_err("multi-data-set FCS should not partially import");
-        assert!(matches!(error, FcsError::Unsupported(message) if message.contains("$NEXTDATA=1")));
+        let parsed = parse(&bytes).expect("first data set remains parseable");
+        assert_eq!(parsed.next_data_offset, Some(1));
+        assert_eq!(parsed.events, vec![vec![1.0]]);
     }
 
     #[test]
@@ -1263,7 +1340,7 @@ mod tests {
         let bytes = build_float_test_fcs(
             vec!["FSC-A", "SSC-A"],
             vec![vec![1.0, 2.0]],
-            Some(("SPILL", "2,FSC-A,SSC-A,1,0,0,1")),
+            vec![("SPILL", "2,FSC-A,SSC-A,1,0,0,1")],
             MetadataKeyStyle::NoDollarUppercase,
         );
 
@@ -1283,6 +1360,15 @@ mod tests {
         channels: Vec<&str>,
         rows: Vec<Vec<f64>>,
         extra_metadata: Option<(&str, &str)>,
+    ) -> Vec<u8> {
+        let extra_metadata = extra_metadata.into_iter().collect::<Vec<_>>();
+        build_test_fcs_with_extra_metadata(channels, rows, extra_metadata)
+    }
+
+    fn build_test_fcs_with_extra_metadata(
+        channels: Vec<&str>,
+        rows: Vec<Vec<f64>>,
+        extra_metadata: Vec<(&str, &str)>,
     ) -> Vec<u8> {
         build_float_test_fcs(
             channels,
@@ -1311,7 +1397,7 @@ mod tests {
     fn build_float_test_fcs(
         channels: Vec<&str>,
         rows: Vec<Vec<f64>>,
-        extra_metadata: Option<(&str, &str)>,
+        extra_metadata: Vec<(&str, &str)>,
         key_style: MetadataKeyStyle,
     ) -> Vec<u8> {
         let delimiter = '/';
@@ -1360,7 +1446,7 @@ mod tests {
             ));
         }
 
-        if let Some((key, value)) = extra_metadata {
+        for (key, value) in extra_metadata {
             metadata.push((key.to_string(), value.to_string()));
         }
 

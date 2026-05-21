@@ -49,6 +49,9 @@ fn inspect_fcs(path: &str, as_json: bool) -> Result<(), String> {
         println!("parameters: {}", parsed.parameter_count);
         println!("data_type: {}", parsed.data_type);
         println!("byte_order: {:?}", parsed.byte_order);
+        if let Some(offset) = parsed.next_data_offset {
+            println!("next_data_offset: {offset}");
+        }
         println!("channels:");
         for channel in &parsed.channels {
             println!(
@@ -82,6 +85,13 @@ fn fcs_report_json(path: &str, parsed: &FcsFile) -> JsonValue {
         (
             "byte_order",
             JsonValue::String(format_endianness(parsed.byte_order).to_string()),
+        ),
+        (
+            "next_data_offset",
+            match parsed.next_data_offset {
+                Some(offset) => JsonValue::Number(offset as f64),
+                None => JsonValue::Null,
+            },
         ),
         (
             "metadata_keys",
@@ -120,6 +130,23 @@ fn channel_json(channel: &FcsChannel) -> JsonValue {
             "range",
             match channel.range {
                 Some(range) => JsonValue::Number(range as f64),
+                None => JsonValue::Null,
+            },
+        ),
+        (
+            "amplification",
+            match channel.amplification {
+                Some(amplification) => JsonValue::object([
+                    ("decades", JsonValue::Number(amplification.decades)),
+                    ("zero_offset", JsonValue::Number(amplification.zero_offset)),
+                ]),
+                None => JsonValue::Null,
+            },
+        ),
+        (
+            "gain",
+            match channel.gain {
+                Some(gain) => JsonValue::Number(gain),
                 None => JsonValue::Null,
             },
         ),
