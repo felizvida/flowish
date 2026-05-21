@@ -228,11 +228,12 @@ Expected result:
 
 ## Step 13. Optional Batch Workflow
 
-If you imported more than one compatible sample, keep your current sample selected and click `Apply Template To Other Samples`.
+If you imported more than one compatible sample, keep your current sample selected and click `Apply Template To Other Samples`. You can also click `Save Gate Template` to store the active gate tree as a portable `.parallax-template.json` file, then use `Load Gate Template` later to validate and apply that gate tree to another active sample.
 
 Expected result:
 
 - the current gate command log is copied onto the other loaded samples
+- saved gate templates can be reused in another compatible session without bundling raw sample data
 - you can type cohort labels such as `Control` and `Treated` into the `Active Sample Group` field as you switch samples
 - those samples become immediately ready for the same population stats workflow
 - the `Cross-Sample Comparison` panel shows the selected population side by side, marking the active sample as the baseline

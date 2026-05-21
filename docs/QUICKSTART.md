@@ -69,6 +69,7 @@ To work with real data:
 - review `Population Stats` in the left rail for counts, frequencies, means, medians, gMFI, P5/P95, and CV
 - use `Export Stats CSV` to write the active sample's population stats to disk
 - use `Apply Template To Other Samples` to copy the active sample's gate tree onto the other loaded samples
+- use `Save Gate Template` or `Load Gate Template` to move a replayable gate tree between compatible samples or sessions
 - use the `Active Sample Group` field to label the current sample as a cohort such as `Control`, `Treated`, or `Day 7`
 - use the `Derived Metric` panel to configure a replayable `Positive Fraction`, `Median Signal`, `gMFI Signal`, `Stain Index`, or `Mean Ratio` for the selected population
 - review `Cross-Sample Comparison` to compare the selected population across the loaded samples

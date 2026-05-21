@@ -1921,6 +1921,91 @@ impl DesktopSession {
             .unwrap_or_else(|message| error_json_value(message))
     }
 
+    fn save_active_gate_template(&self, template_path: &str) -> JsonValue {
+        if template_path.trim().is_empty() {
+            return error_json_value("gate template path cannot be empty");
+        }
+
+        let source_sample_id = self.sample_id.clone();
+        let source_info = match self.sample_info.get(&source_sample_id) {
+            Some(info) => info,
+            None => return error_json_value(format!("missing sample info '{}'", source_sample_id)),
+        };
+        let source_log = match self.command_log_for_sample(&source_sample_id) {
+            Ok(log) => log,
+            Err(message) => return error_json_value(message),
+        };
+        if source_log.is_empty() {
+            return error_json_value("active sample has no gate commands to save as a template");
+        }
+
+        let document = match gate_template_document_json(&source_sample_id, source_info, source_log)
+        {
+            Ok(value) => value.stringify_canonical(),
+            Err(message) => return error_json_value(message),
+        };
+        if let Err(error) = fs::write(template_path, document) {
+            return error_json_value(format!(
+                "failed to write gate template '{}': {error}",
+                template_path
+            ));
+        }
+
+        self.snapshot_value()
+            .unwrap_or_else(|message| error_json_value(message))
+    }
+
+    fn load_gate_template(&mut self, template_path: &str) -> JsonValue {
+        if template_path.trim().is_empty() {
+            return error_json_value("gate template path cannot be empty");
+        }
+
+        let bytes = match fs::read_to_string(template_path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return error_json_value(format!(
+                    "failed to read gate template '{}': {error}",
+                    template_path
+                ));
+            }
+        };
+        let template_log = match parse_gate_template_command_log(&bytes) {
+            Ok(log) => log,
+            Err(message) => return error_json_value(message),
+        };
+        if template_log.is_empty() {
+            return error_json_value("gate template does not contain any commands");
+        }
+
+        let target_sample_id = self.sample_id.clone();
+        let next_log = remap_command_log_to_sample(&template_log, &target_sample_id);
+        let (_, _, _, replay_environment) =
+            match self.processed_environment_for_sample(&target_sample_id) {
+                Ok(values) => values,
+                Err(message) => return error_json_value(message),
+            };
+        if let Err(error) = next_log.replay(&replay_environment) {
+            return error_json_value(format!(
+                "gate template is incompatible with sample '{}': {}",
+                target_sample_id, error
+            ));
+        }
+
+        if let Some(log) = self.command_logs.get_mut(&target_sample_id) {
+            *log = next_log;
+        }
+        if let Some(redo_stack) = self.redo_stacks.get_mut(&target_sample_id) {
+            redo_stack.clear();
+        }
+        if let Some(view_log) = self.view_logs.get_mut(&target_sample_id) {
+            *view_log = ViewActionLog::new();
+        }
+        self.clear_comparison_cache();
+
+        self.snapshot_value()
+            .unwrap_or_else(|message| error_json_value(message))
+    }
+
     fn export_batch_population_stats_csv(&self, export_path: &str) -> JsonValue {
         if export_path.trim().is_empty() {
             return error_json_value("batch stats export path cannot be empty");
@@ -2426,11 +2511,7 @@ impl DesktopSession {
         target_sample_id: &str,
     ) -> Result<CommandLog, String> {
         let source_log = self.command_log_for_sample(source_sample_id)?;
-        let mut next_log = CommandLog::new();
-        for record in source_log.records() {
-            next_log.append(record.command.with_sample_id(target_sample_id.to_string()));
-        }
-        Ok(next_log)
+        Ok(remap_command_log_to_sample(source_log, target_sample_id))
     }
 
     fn gate_template_readiness_json(&self) -> Result<JsonValue, String> {
@@ -3444,6 +3525,46 @@ pub extern "C" fn flowjoish_desktop_session_apply_active_template_to_other_sampl
     with_session_payload(session, |session| {
         Ok(session.apply_active_template_to_other_samples())
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn flowjoish_desktop_session_save_active_gate_template(
+    session: *mut DesktopSession,
+    template_path: *const c_char,
+) -> *mut c_char {
+    if template_path.is_null() {
+        return payload_to_ptr(
+            error_json_value("gate template path pointer was null").stringify_canonical(),
+        );
+    }
+
+    let template_path = unsafe { CStr::from_ptr(template_path) };
+    match template_path.to_str() {
+        Ok(template_path) => with_session_payload(session, |session| {
+            Ok(session.save_active_gate_template(template_path))
+        }),
+        Err(error) => payload_to_ptr(error_json_value(error.to_string()).stringify_canonical()),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn flowjoish_desktop_session_load_gate_template(
+    session: *mut DesktopSession,
+    template_path: *const c_char,
+) -> *mut c_char {
+    if template_path.is_null() {
+        return payload_to_ptr(
+            error_json_value("gate template path pointer was null").stringify_canonical(),
+        );
+    }
+
+    let template_path = unsafe { CStr::from_ptr(template_path) };
+    match template_path.to_str() {
+        Ok(template_path) => with_session_payload(session, |session| {
+            Ok(session.load_gate_template(template_path))
+        }),
+        Err(error) => payload_to_ptr(error_json_value(error.to_string()).stringify_canonical()),
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -5123,6 +5244,75 @@ fn population_group_summary_csv(
         );
     }
     output
+}
+
+fn remap_command_log_to_sample(source_log: &CommandLog, target_sample_id: &str) -> CommandLog {
+    let mut next_log = CommandLog::new();
+    for record in source_log.records() {
+        next_log.append(record.command.with_sample_id(target_sample_id.to_string()));
+    }
+    next_log
+}
+
+fn gate_template_document_json(
+    source_sample_id: &str,
+    source_info: &DesktopSampleInfo,
+    command_log: &CommandLog,
+) -> Result<JsonValue, String> {
+    Ok(JsonValue::object([
+        (
+            "kind",
+            JsonValue::String("parallax_gate_template".to_string()),
+        ),
+        ("version", JsonValue::Number(1.0)),
+        (
+            "source_sample_id",
+            JsonValue::String(source_sample_id.to_string()),
+        ),
+        (
+            "source_display_name",
+            JsonValue::String(source_info.display_name.clone()),
+        ),
+        (
+            "source_group_label",
+            JsonValue::String(source_info.group_label.clone()),
+        ),
+        (
+            "command_count",
+            JsonValue::Number(command_log.records().len() as f64),
+        ),
+        (
+            "command_log_hash",
+            JsonValue::String(format!("{:016x}", command_log.execution_hash())),
+        ),
+        (
+            "command_log",
+            JsonValue::parse(&command_log.to_json()).map_err(|error| error.to_string())?,
+        ),
+    ]))
+}
+
+fn parse_gate_template_command_log(input: &str) -> Result<CommandLog, String> {
+    let parsed = JsonValue::parse(input).map_err(|error| error.to_string())?;
+    let kind = parsed
+        .get("kind")
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| "gate template is missing kind".to_string())?;
+    if kind != "parallax_gate_template" {
+        return Err(format!("unsupported gate template kind '{kind}'"));
+    }
+    let version = parsed
+        .get("version")
+        .and_then(JsonValue::as_u64)
+        .ok_or_else(|| "gate template is missing version".to_string())?;
+    if version != 1 {
+        return Err(format!("unsupported gate template version '{version}'"));
+    }
+    let command_log_value = parsed
+        .get("command_log")
+        .ok_or_else(|| "gate template is missing command_log".to_string())?;
+    CommandLog::from_json(&command_log_value.stringify_canonical())
+        .map_err(|error| format!("invalid gate template command_log: {error}"))
 }
 
 fn population_derived_metric_csv(
@@ -9737,6 +9927,118 @@ mod tests {
     }
 
     #[test]
+    fn session_saves_and_loads_named_gate_templates() {
+        let alpha_path = write_temp_test_fcs(
+            "named-template-alpha",
+            build_test_fcs(
+                vec!["FSC-A", "SSC-A", "CD3"],
+                vec![vec![10.0, 10.0, 1.0], vec![25.0, 20.0, 5.0]],
+                None,
+            ),
+        );
+        let beta_path = write_temp_test_fcs(
+            "named-template-beta",
+            build_test_fcs(
+                vec!["FSC-A", "SSC-A", "CD3"],
+                vec![vec![12.0, 11.0, 2.0], vec![24.0, 19.0, 4.5]],
+                None,
+            ),
+        );
+        let template_path = temp_gate_template_path("named-template");
+
+        let mut session = DesktopSession::new().expect("session");
+        let import_payload = JsonValue::Array(vec![
+            JsonValue::String(alpha_path.to_string_lossy().to_string()),
+            JsonValue::String(beta_path.to_string_lossy().to_string()),
+        ])
+        .stringify_canonical();
+        let imported = session.import_fcs_json(&import_payload);
+        assert_eq!(
+            imported.get("status").and_then(JsonValue::as_str),
+            Some("ready")
+        );
+
+        let gate = JsonValue::object([
+            ("kind", JsonValue::String("rectangle_gate".to_string())),
+            (
+                "sample_id",
+                JsonValue::String("named-template-alpha".to_string()),
+            ),
+            (
+                "population_id",
+                JsonValue::String("lymphocytes".to_string()),
+            ),
+            ("parent_population", JsonValue::Null),
+            ("x_channel", JsonValue::String("FSC-A".to_string())),
+            ("y_channel", JsonValue::String("SSC-A".to_string())),
+            ("x_min", JsonValue::Number(0.0)),
+            ("x_max", JsonValue::Number(30.0)),
+            ("y_min", JsonValue::Number(0.0)),
+            ("y_max", JsonValue::Number(30.0)),
+        ])
+        .stringify_canonical();
+        assert_eq!(
+            session
+                .dispatch_json(&gate)
+                .get("status")
+                .and_then(JsonValue::as_str),
+            Some("ready")
+        );
+
+        let saved = session.save_active_gate_template(template_path.to_string_lossy().as_ref());
+        assert_eq!(
+            saved.get("status").and_then(JsonValue::as_str),
+            Some("ready")
+        );
+        let template_json =
+            JsonValue::parse(&fs::read_to_string(&template_path).expect("template file"))
+                .expect("template json");
+        assert_eq!(
+            template_json.get("kind").and_then(JsonValue::as_str),
+            Some("parallax_gate_template")
+        );
+        assert_eq!(
+            template_json
+                .get("source_sample_id")
+                .and_then(JsonValue::as_str),
+            Some("named-template-alpha")
+        );
+        assert_eq!(
+            template_json
+                .get("command_count")
+                .and_then(JsonValue::as_u64),
+            Some(1)
+        );
+
+        let beta_snapshot = session.select_sample("named-template-beta");
+        assert_eq!(
+            beta_snapshot
+                .get("command_count")
+                .and_then(JsonValue::as_u64),
+            Some(0)
+        );
+        let loaded = session.load_gate_template(template_path.to_string_lossy().as_ref());
+        assert_eq!(
+            loaded.get("status").and_then(JsonValue::as_str),
+            Some("ready")
+        );
+        assert_eq!(
+            loaded.get("command_count").and_then(JsonValue::as_u64),
+            Some(1)
+        );
+        assert!(
+            loaded
+                .get("population_stats")
+                .and_then(|value| value.get("lymphocytes"))
+                .is_some()
+        );
+
+        let _ = fs::remove_file(alpha_path);
+        let _ = fs::remove_file(beta_path);
+        let _ = fs::remove_file(template_path);
+    }
+
+    #[test]
     fn gate_template_readiness_reports_incompatible_targets() {
         let alpha_path = write_temp_test_fcs(
             "template-ready-alpha",
@@ -11067,6 +11369,17 @@ mod tests {
             .as_nanos();
         std::env::temp_dir().join(format!(
             "flowjoish-desktop-bridge-{prefix}-{}-{nanos}.parallax",
+            std::process::id()
+        ))
+    }
+
+    fn temp_gate_template_path(prefix: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "flowjoish-desktop-bridge-{prefix}-{}-{nanos}.parallax-template.json",
             std::process::id()
         ))
     }

@@ -43,6 +43,12 @@ char *flowjoish_desktop_session_save_workspace_bundle(void *session, const char 
 char *flowjoish_desktop_session_load_workspace_bundle(void *session, const char *bundlePath);
 char *flowjoish_desktop_session_export_stats_csv(void *session, const char *exportPath);
 char *flowjoish_desktop_session_apply_active_template_to_other_samples(void *session);
+char *flowjoish_desktop_session_save_active_gate_template(
+    void *session,
+    const char *templatePath);
+char *flowjoish_desktop_session_load_gate_template(
+    void *session,
+    const char *templatePath);
 char *flowjoish_desktop_session_export_batch_stats_csv(void *session, const char *exportPath);
 char *flowjoish_desktop_session_population_comparison_json(void *session, const char *populationKey);
 char *flowjoish_desktop_session_export_population_comparison_csv(
@@ -473,6 +479,73 @@ void DesktopController::applyActiveTemplateToOtherSamples() {
     applyRustPayload(
         takeRustString(
             flowjoish_desktop_session_apply_active_template_to_other_samples(session_)),
+        true);
+}
+
+void DesktopController::saveActiveGateTemplateAs() {
+    const QString suggestedName =
+        sample_.value("display_name").toString().isEmpty()
+            ? QStringLiteral("parallax-gate-template.parallax-template.json")
+            : sample_.value("display_name").toString()
+                + QStringLiteral("-gate-template.parallax-template.json");
+    const QString path = QFileDialog::getSaveFileName(
+        nullptr,
+        tr("Save Gate Template"),
+        suggestedName,
+        tr("Parallax Gate Template (*.parallax-template.json);;JSON Files (*.json);;All Files (*)"));
+    if (!path.isEmpty()) {
+        saveActiveGateTemplateToFile(path);
+    }
+}
+
+bool DesktopController::saveActiveGateTemplateToFile(const QString &path) {
+    if (session_ == nullptr) {
+        setLastError("Desktop session is unavailable");
+        return false;
+    }
+
+    const QString trimmedPath = path.trimmed();
+    if (trimmedPath.isEmpty()) {
+        setLastError("Gate template path cannot be empty");
+        return false;
+    }
+
+    const QByteArray pathUtf8 = trimmedPath.toUtf8();
+    return applyRustPayload(
+        takeRustString(flowjoish_desktop_session_save_active_gate_template(
+            session_,
+            pathUtf8.constData())),
+        true);
+}
+
+void DesktopController::loadGateTemplate() {
+    const QString path = QFileDialog::getOpenFileName(
+        nullptr,
+        tr("Load Gate Template"),
+        QString(),
+        tr("Parallax Gate Template (*.parallax-template.json);;JSON Files (*.json);;All Files (*)"));
+    if (!path.isEmpty()) {
+        loadGateTemplateFile(path);
+    }
+}
+
+bool DesktopController::loadGateTemplateFile(const QString &path) {
+    if (session_ == nullptr) {
+        setLastError("Desktop session is unavailable");
+        return false;
+    }
+
+    const QString trimmedPath = path.trimmed();
+    if (trimmedPath.isEmpty()) {
+        setLastError("Gate template path cannot be empty");
+        return false;
+    }
+
+    const QByteArray pathUtf8 = trimmedPath.toUtf8();
+    return applyRustPayload(
+        takeRustString(flowjoish_desktop_session_load_gate_template(
+            session_,
+            pathUtf8.constData())),
         true);
 }
 

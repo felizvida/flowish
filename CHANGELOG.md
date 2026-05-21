@@ -28,6 +28,7 @@
 - Added a replayable median-signal derived metric for marker-intensity workflows, with comparison, cohort, workspace, and CSV export support
 - Added a replayable gMFI-signal derived metric with explicit undefined status for non-positive matched values
 - Added a replayable stain-index derived metric that compares the selected positive population against a chosen negative/background population
+- Added named gate-template save/load so replayable gate trees can move between compatible samples or sessions after validation
 - Hardened FCS compensation parsing so spillover matrices reject non-finite values instead of propagating invalid scientific inputs
 - Added stale-binary detection to the real-world FCS corpus runner so parser changes are validated against current sources
 

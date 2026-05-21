@@ -74,6 +74,10 @@ public:
     Q_INVOKABLE void exportStatsCsv();
     Q_INVOKABLE bool exportStatsCsvToFile(const QString &path);
     Q_INVOKABLE void applyActiveTemplateToOtherSamples();
+    Q_INVOKABLE void saveActiveGateTemplateAs();
+    Q_INVOKABLE bool saveActiveGateTemplateToFile(const QString &path);
+    Q_INVOKABLE void loadGateTemplate();
+    Q_INVOKABLE bool loadGateTemplateFile(const QString &path);
     Q_INVOKABLE void exportBatchStatsCsv();
     Q_INVOKABLE bool exportBatchStatsCsvToFile(const QString &path);
     Q_INVOKABLE void exportSelectedPopulationComparisonCsv();

@@ -44,6 +44,7 @@ Today, Parallax is an early but real workstation shell. You can launch the deskt
 - Population stats panel with matched-event counts, parent/all frequencies, and per-channel mean, median, gMFI, P5/P95, and CV summaries
 - CSV export for active-sample population stats
 - Active-sample gate-template application across the other loaded samples
+- Named gate-template save/load for moving a replayable gate tree between compatible samples or sessions
 - Batch population-stats CSV export across all loaded samples
 - Derived metric controls for replayable positive-fraction, median-signal, gMFI-signal, stain-index, and mean-ratio formulas on the selected population
 - Cross-sample comparison panel for the selected population, with deltas versus the active sample plus derived-metric values and filtered comparison/derived-metric CSV export
@@ -55,7 +56,7 @@ Today, Parallax is an early but real workstation shell. You can launch the deskt
 
 ## Current Limits
 
-- Multi-factor cohort labels, group template tools, and richer cohort-review layouts are not implemented yet
+- Multi-factor cohort labels, channel-alias template mapping, template libraries, and richer cohort-review layouts are not implemented yet
 - Workspace bundles deduplicate copied FCS sources and validate saved sample, compensation, acquisition metadata, and source-byte integrity today, but derived caches, recovery snapshots, compression, and signed package manifests are not implemented yet
 - Derived metrics are limited to positive fraction, median signal, gMFI signal, stain index, and mean ratio today; custom formula editors and spreadsheet-style expressions are not implemented yet
 - Desktop import fans out chained `$NEXTDATA` FCS files as separate samples and portable bundles preserve one shared source per FCS file, but compression and partial data-set extraction are not optimized yet

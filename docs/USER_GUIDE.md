@@ -235,6 +235,8 @@ Parallax now includes an early batch workflow for loaded multi-sample sessions.
 What it can do today:
 
 - apply the active sample's gate command log as a template to the other loaded samples
+- save the active sample's gate command log as a named gate-template file
+- load a named gate-template file onto the active sample after replay validation
 - assign a persisted cohort label to each loaded sample
 - evaluate one shared derived metric across that selected population in every loaded sample
 - compare the currently selected population across every loaded sample
@@ -248,6 +250,7 @@ How it behaves:
 
 - batch template application validates the full gate log against every target sample before changing anything
 - applying the template replaces gate history on the other loaded samples and clears their redo/view state
+- loading a named template replaces gate history on the active sample only after the template replays cleanly on that sample
 - each target sample keeps its own analysis settings such as transforms, parsed compensation, and manual compensation overrides
 - cohort labels are saved in the workspace and travel with the local session metadata
 - the cross-sample comparison panel uses the active sample as the baseline and reports per-sample deltas for frequency of all events and of parent

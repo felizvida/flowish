@@ -521,6 +521,21 @@ ApplicationWindow {
                                 onClicked: desktopController.applyActiveTemplateToOtherSamples()
                             }
 
+                            Row {
+                                spacing: 10
+
+                                Button {
+                                    text: "Save Gate Template"
+                                    enabled: desktopController.commandCount > 0
+                                    onClicked: desktopController.saveActiveGateTemplateAs()
+                                }
+
+                                Button {
+                                    text: "Load Gate Template"
+                                    onClicked: desktopController.loadGateTemplate()
+                                }
+                            }
+
                             Button {
                                 text: "Export Batch Stats CSV"
                                 enabled: desktopController.samples.length > 1
@@ -563,8 +578,8 @@ ApplicationWindow {
                             Text {
                                 width: parent.width
                                 text: desktopController.samples.length > 1
-                                      ? "Batch actions use the active sample's current gate log as a template for the other loaded samples. Applying the template replaces gate history on the other samples, but keeps each sample's own analysis settings."
-                                      : "Batch workflows appear after you load more than one sample."
+                                      ? "Batch actions use the active sample's current gate log as a template for the other loaded samples. Named gate templates can also be saved, loaded onto the active sample after validation, and then applied across the batch."
+                                      : "Save a named gate template from the active sample, or load one onto the active sample after validation. Batch workflows appear after you load more than one sample."
                                 color: "#6d5941"
                                 font.pixelSize: 13
                                 wrapMode: Text.WordWrap
