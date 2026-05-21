@@ -641,9 +641,15 @@ fn parse_compensation(
     let values = tokens[1 + dimension..]
         .iter()
         .map(|value| {
-            value.parse::<f64>().map_err(|_| {
+            let parsed = value.parse::<f64>().map_err(|_| {
                 FcsError::InvalidCompensation("spillover matrix contains invalid float".to_string())
-            })
+            })?;
+            if !parsed.is_finite() {
+                return Err(FcsError::InvalidCompensation(
+                    "spillover matrix contains non-finite value".to_string(),
+                ));
+            }
+            Ok(parsed)
         })
         .collect::<Result<Vec<_>, _>>()?;
 
@@ -1085,7 +1091,7 @@ fn read_f64(bytes: &[u8], endianness: Endianness) -> Result<f64, FcsError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CompensationMatrix, Endianness, FcsAmplification, parse};
+    use super::{CompensationMatrix, Endianness, FcsAmplification, FcsError, parse};
 
     #[test]
     fn parses_channels_metadata_and_compensation() {
@@ -1123,6 +1129,21 @@ mod tests {
         let parsed = parse(&bytes).expect("incomplete spillover metadata should not block events");
         assert_eq!(parsed.compensation, None);
         assert_eq!(parsed.events, vec![vec![1.0, 2.0]]);
+    }
+
+    #[test]
+    fn rejects_non_finite_spillover_values() {
+        let bytes = build_test_fcs(
+            vec!["FITC-A", "PE-A"],
+            vec![vec![1.0, 2.0]],
+            Some(("$SPILLOVER", "2,FITC-A,PE-A,1,NaN,0,1")),
+        );
+
+        let error = parse(&bytes).expect_err("non-finite spillover matrix");
+        assert!(matches!(
+            error,
+            FcsError::InvalidCompensation(message) if message.contains("non-finite")
+        ));
     }
 
     #[test]

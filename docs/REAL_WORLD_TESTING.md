@@ -19,6 +19,7 @@ The suite lives in:
 - parser regression coverage for stale header DATA offsets that must fall back to valid `$BEGINDATA`/`$ENDDATA` TEXT offsets
 - parser regression coverage for nonzero `$NEXTDATA`, which is reported explicitly until full multi-data-set loading is implemented
 - parser regression coverage for typed `$PnE` channel amplification and `$PnG` gain metadata surfaced through CLI JSON
+- parser regression coverage for rejecting non-finite compensation values before they can affect downstream analysis
 - current compatibility target: `39/39` files pass under `--require-all-pass`
 
 The manifest stores, for every dataset:

@@ -19,6 +19,7 @@
 - Added FCS DATA offset reconciliation that falls back to valid `$BEGINDATA`/`$ENDDATA` TEXT offsets when header offsets are stale or too short
 - Added explicit `$NEXTDATA` detection and CLI reporting so follow-on FCS data-set offsets are visible during inspection
 - Added typed FCS channel scale metadata parsing for `$PnE` amplification and `$PnG` gain, with CLI JSON reporting
+- Hardened FCS compensation parsing so spillover matrices reject non-finite values instead of propagating invalid scientific inputs
 - Added stale-binary detection to the real-world FCS corpus runner so parser changes are validated against current sources
 
 ## v0.1.2 - 2026-03-20
