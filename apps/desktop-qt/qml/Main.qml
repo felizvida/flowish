@@ -1650,6 +1650,20 @@ ApplicationWindow {
                                 font.pixelSize: 12
                                 wrapMode: Text.WordWrap
                             }
+
+                            Text {
+                                width: parent.width
+                                property var acquisition: desktopController.sample.acquisition || ({})
+                                visible: acquisition.cytometer || acquisition.date || acquisition.operator || acquisition.well_id
+                                text: "Acquisition: "
+                                      + (acquisition.cytometer || "instrument not recorded")
+                                      + (acquisition.date ? " • " + acquisition.date : "")
+                                      + (acquisition.operator ? " • operator " + acquisition.operator : "")
+                                      + (acquisition.well_id ? " • well " + acquisition.well_id : "")
+                                color: "#8a7354"
+                                font.pixelSize: 12
+                                wrapMode: Text.WordWrap
+                            }
                         }
 
                         Column {

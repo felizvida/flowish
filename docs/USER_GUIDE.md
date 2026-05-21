@@ -358,7 +358,7 @@ Current implication:
 
 - The desktop now exercises the same deterministic engine against imported files, not only the demo sample
 - Source-path workspace save/load is useful for active projects that stay on the same machine
-- Portable workspace bundles copy imported FCS files and validate manifest integrity so the analysis can move without the original acquisition folder
+- Portable workspace bundles copy imported FCS files and validate sample fingerprints, compensation hashes, acquisition metadata hashes, and source-byte integrity so the analysis can move without the original acquisition folder
 - There is still no derived-data cache, compressed package format, recovery snapshot, or signed package manifest
 - custom free-form formulas, richer grouped-comparison views, density views, SVG/vector figure export, richer report layouts, and richer transform tuning are still ahead
 

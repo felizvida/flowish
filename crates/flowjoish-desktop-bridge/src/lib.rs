@@ -12,7 +12,7 @@ use flowjoish_core::{
     ReplayEnvironment, SampleAnalysisProfile, SampleFrame, StableHasher, WorkspaceState,
     apply_sample_analysis, compute_population_stats_table,
 };
-use flowjoish_fcs::parse as parse_fcs;
+use flowjoish_fcs::{FcsAcquisitionMetadata, parse as parse_fcs};
 
 #[derive(Clone, Debug)]
 struct DesktopSampleInfo {
@@ -25,6 +25,7 @@ struct DesktopSampleInfo {
 struct DesktopSampleArtifact {
     raw_sample: SampleFrame,
     compensation: Option<CompensationMatrix>,
+    acquisition: FcsAcquisitionMetadata,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -930,6 +931,7 @@ enum WorkspaceSampleSource {
 struct WorkspaceSampleIntegrity {
     sample_fingerprint: u64,
     compensation_hash: u64,
+    acquisition_hash: Option<u64>,
     source_byte_count: Option<u64>,
     source_stable_hash: Option<u64>,
 }
@@ -979,6 +981,7 @@ impl DesktopSession {
             DesktopSampleArtifact {
                 raw_sample: sample,
                 compensation: None,
+                acquisition: FcsAcquisitionMetadata::default(),
             },
         );
 
@@ -1112,6 +1115,7 @@ impl DesktopSession {
                 sample_json(
                     sample,
                     sample_info,
+                    &artifact.acquisition,
                     analysis_state.effective_compensation(artifact.compensation.as_ref()),
                     &analysis_state.profile,
                     analysis_state.compensation_override_active(),
@@ -2543,6 +2547,7 @@ impl DesktopSession {
                 source_overrides.get(sample_id),
                 &artifact.raw_sample,
                 artifact.compensation.as_ref(),
+                &artifact.acquisition,
                 source_byte_integrity.get(sample_id),
             ));
             command_logs.insert(
@@ -2615,6 +2620,7 @@ impl ImportedSession {
             let parsed = parse_fcs(&bytes)
                 .map_err(|error| format!("failed to parse FCS file '{}': {error}", path))?;
             let compensation = parsed.compensation.clone();
+            let acquisition = parsed.acquisition.clone();
             let sample = parsed
                 .into_sample_frame(sample_id.clone())
                 .map_err(|error| format!("failed to convert FCS file '{}': {error}", path))?;
@@ -2627,6 +2633,7 @@ impl ImportedSession {
                 DesktopSampleArtifact {
                     raw_sample: sample,
                     compensation,
+                    acquisition,
                 },
             );
             sample_order.push(sample_id.clone());
@@ -3025,6 +3032,17 @@ impl WorkspaceSampleIntegrity {
             .and_then(JsonValue::as_str)
             .ok_or_else(|| "workspace sample integrity is missing compensation_hash".to_string())
             .and_then(|value| parse_hex_u64(value, "compensation_hash"))?;
+        let acquisition_hash = match value.get("acquisition_hash") {
+            Some(JsonValue::Null) | None => None,
+            Some(value) => Some(
+                value
+                    .as_str()
+                    .ok_or_else(|| {
+                        "workspace sample integrity has invalid acquisition_hash".to_string()
+                    })
+                    .and_then(|value| parse_hex_u64(value, "acquisition_hash"))?,
+            ),
+        };
         let source_byte_count = match value.get("source_byte_count") {
             Some(JsonValue::Null) | None => None,
             Some(value) => Some(value.as_u64().ok_or_else(|| {
@@ -3046,6 +3064,7 @@ impl WorkspaceSampleIntegrity {
         Ok(Self {
             sample_fingerprint,
             compensation_hash,
+            acquisition_hash,
             source_byte_count,
             source_stable_hash,
         })
@@ -3575,6 +3594,7 @@ fn ground_rules_json() -> JsonValue {
 fn sample_json(
     sample: &SampleFrame,
     sample_info: &DesktopSampleInfo,
+    acquisition: &FcsAcquisitionMetadata,
     compensation: Option<&CompensationMatrix>,
     analysis_profile: &SampleAnalysisProfile,
     compensation_override_active: bool,
@@ -3615,6 +3635,7 @@ fn sample_json(
                     .collect(),
             ),
         ),
+        ("acquisition", acquisition_metadata_json(acquisition)),
         (
             "compensation_available",
             JsonValue::Bool(compensation.is_some()),
@@ -3708,6 +3729,57 @@ fn sample_json(
                     })
                     .collect(),
             ),
+        ),
+    ])
+}
+
+fn acquisition_metadata_json(acquisition: &FcsAcquisitionMetadata) -> JsonValue {
+    JsonValue::object([
+        (
+            "file_name",
+            optional_string_json(acquisition.file_name.as_ref()),
+        ),
+        ("date", optional_string_json(acquisition.date.as_ref())),
+        (
+            "begin_time",
+            optional_string_json(acquisition.begin_time.as_ref()),
+        ),
+        (
+            "end_time",
+            optional_string_json(acquisition.end_time.as_ref()),
+        ),
+        (
+            "cytometer",
+            optional_string_json(acquisition.cytometer.as_ref()),
+        ),
+        (
+            "cytometer_serial_number",
+            optional_string_json(acquisition.cytometer_serial_number.as_ref()),
+        ),
+        ("source", optional_string_json(acquisition.source.as_ref())),
+        (
+            "sample_id",
+            optional_string_json(acquisition.sample_id.as_ref()),
+        ),
+        (
+            "sample_number",
+            optional_string_json(acquisition.sample_number.as_ref()),
+        ),
+        (
+            "experiment",
+            optional_string_json(acquisition.experiment.as_ref()),
+        ),
+        (
+            "operator",
+            optional_string_json(acquisition.operator.as_ref()),
+        ),
+        (
+            "plate_id",
+            optional_string_json(acquisition.plate_id.as_ref()),
+        ),
+        (
+            "well_id",
+            optional_string_json(acquisition.well_id.as_ref()),
         ),
     ])
 }
@@ -4352,6 +4424,7 @@ fn workspace_sample_json(
     source_override: Option<&WorkspaceSampleSource>,
     sample: &SampleFrame,
     compensation: Option<&CompensationMatrix>,
+    acquisition: &FcsAcquisitionMetadata,
     source_byte_integrity: Option<&SourceByteIntegrity>,
 ) -> JsonValue {
     let default_source = match &sample_info.source_path {
@@ -4383,7 +4456,12 @@ fn workspace_sample_json(
         ),
         (
             "integrity",
-            workspace_sample_integrity_json(sample, compensation, source_byte_integrity),
+            workspace_sample_integrity_json(
+                sample,
+                compensation,
+                acquisition,
+                source_byte_integrity,
+            ),
         ),
     ])
 }
@@ -4391,6 +4469,7 @@ fn workspace_sample_json(
 fn workspace_sample_integrity_json(
     sample: &SampleFrame,
     compensation: Option<&CompensationMatrix>,
+    acquisition: &FcsAcquisitionMetadata,
     source_byte_integrity: Option<&SourceByteIntegrity>,
 ) -> JsonValue {
     let mut values = BTreeMap::new();
@@ -4401,6 +4480,10 @@ fn workspace_sample_integrity_json(
     values.insert(
         "compensation_hash".to_string(),
         JsonValue::String(format!("{:016x}", compensation_matrix_hash(compensation))),
+    );
+    values.insert(
+        "acquisition_hash".to_string(),
+        JsonValue::String(format!("{:016x}", acquisition_metadata_hash(acquisition))),
     );
     if let Some(source_byte_integrity) = source_byte_integrity {
         values.insert(
@@ -4503,6 +4586,7 @@ fn load_sample_artifact_from_source(
             let artifact = DesktopSampleArtifact {
                 raw_sample: demo_sample(sample_id.to_string())?,
                 compensation: None,
+                acquisition: FcsAcquisitionMetadata::default(),
             };
             validate_workspace_sample_integrity(sample_id, integrity, None, &artifact)?;
             Ok(artifact)
@@ -4514,12 +4598,14 @@ fn load_sample_artifact_from_source(
             let parsed = parse_fcs(&bytes)
                 .map_err(|error| format!("failed to parse FCS file '{}': {error}", path))?;
             let compensation = parsed.compensation.clone();
+            let acquisition = parsed.acquisition.clone();
             let raw_sample = parsed
                 .into_sample_frame(sample_id.to_string())
                 .map_err(|error| format!("failed to convert FCS file '{}': {error}", path))?;
             let artifact = DesktopSampleArtifact {
                 raw_sample,
                 compensation,
+                acquisition,
             };
             validate_workspace_sample_integrity(
                 sample_id,
@@ -4585,6 +4671,15 @@ fn validate_workspace_sample_integrity(
             "workspace sample '{sample_id}' compensation hash changed: expected {:016x}, found {:016x}",
             integrity.compensation_hash, actual_compensation_hash
         ));
+    }
+
+    if let Some(expected_acquisition_hash) = integrity.acquisition_hash {
+        let actual_acquisition_hash = acquisition_metadata_hash(&artifact.acquisition);
+        if actual_acquisition_hash != expected_acquisition_hash {
+            return Err(format!(
+                "workspace sample '{sample_id}' acquisition metadata hash changed: expected {expected_acquisition_hash:016x}, found {actual_acquisition_hash:016x}"
+            ));
+        }
     }
 
     Ok(())
@@ -6647,6 +6742,31 @@ fn compensation_matrix_hash(compensation: Option<&CompensationMatrix>) -> u64 {
     hasher.finish_u64()
 }
 
+fn acquisition_metadata_hash(acquisition: &FcsAcquisitionMetadata) -> u64 {
+    let mut hasher = StableHasher::new();
+    for value in [
+        acquisition.file_name.as_deref(),
+        acquisition.date.as_deref(),
+        acquisition.begin_time.as_deref(),
+        acquisition.end_time.as_deref(),
+        acquisition.cytometer.as_deref(),
+        acquisition.cytometer_serial_number.as_deref(),
+        acquisition.source.as_deref(),
+        acquisition.sample_id.as_deref(),
+        acquisition.sample_number.as_deref(),
+        acquisition.experiment.as_deref(),
+        acquisition.operator.as_deref(),
+        acquisition.plate_id.as_deref(),
+        acquisition.well_id.as_deref(),
+    ] {
+        hasher.update_bool(value.is_some());
+        if let Some(value) = value {
+            hasher.update_str(value);
+        }
+    }
+    hasher.finish_u64()
+}
+
 const SCATTER_POINT_LIMIT: usize = 20_000;
 const SCATTER_DENSITY_BIN_COUNT: usize = 48;
 const COMPARISON_CACHE_LIMIT: usize = 32;
@@ -7314,7 +7434,7 @@ mod tests {
             build_test_fcs(
                 vec!["FSC-A", "SSC-A", "CD3", "CD4"],
                 vec![vec![10.0, 10.0, 1.0, 9.0], vec![25.0, 20.0, 5.0, 8.0]],
-                None,
+                Some(("$CYT", "BD LSRFortessa")),
             ),
         );
         let beta_path = write_temp_test_fcs(
@@ -7353,6 +7473,14 @@ mod tests {
                 .and_then(JsonValue::as_array)
                 .map(|samples| samples.len()),
             Some(2)
+        );
+        assert_eq!(
+            imported
+                .get("sample")
+                .and_then(|sample| sample.get("acquisition"))
+                .and_then(|acquisition| acquisition.get("cytometer"))
+                .and_then(JsonValue::as_str),
+            Some("BD LSRFortessa")
         );
 
         let command = JsonValue::object([
@@ -8348,18 +8476,18 @@ mod tests {
             build_test_fcs(
                 vec!["FSC-A", "SSC-A", "CD3", "CD4"],
                 vec![vec![10.0, 10.0, 1.0, 9.0], vec![25.0, 20.0, 5.0, 8.0]],
-                None,
+                Some(("$CYT", "BD FACSymphony")),
             ),
         );
         let beta_path = write_temp_test_fcs(
             "save-beta",
-            build_test_fcs(
+            build_test_fcs_with_extra_metadata(
                 vec!["FSC", "SSC", "FL1", "FL2"],
                 vec![
                     vec![11.0, 12.0, 100.0, 150.0],
                     vec![21.0, 22.0, 200.0, 250.0],
                 ],
-                Some(("$SPILLOVER", "2,FL1,FL2,1,0.2,0,1")),
+                vec![("$SPILLOVER", "2,FL1,FL2,1,0.2,0,1"), ("$CYT", "Aurora")],
             ),
         );
         let workspace_path = temp_workspace_path("round-trip");
@@ -8498,6 +8626,14 @@ mod tests {
         assert_eq!(
             loaded
                 .get("sample")
+                .and_then(|sample| sample.get("acquisition"))
+                .and_then(|acquisition| acquisition.get("cytometer"))
+                .and_then(JsonValue::as_str),
+            Some("Aurora")
+        );
+        assert_eq!(
+            loaded
+                .get("sample")
                 .and_then(|sample| sample.get("compensation_enabled"))
                 .and_then(JsonValue::as_bool),
             Some(true)
@@ -8578,7 +8714,7 @@ mod tests {
             build_test_fcs(
                 vec!["FSC-A", "SSC-A", "CD3", "CD4"],
                 vec![vec![10.0, 10.0, 1.0, 9.0], vec![25.0, 20.0, 5.0, 8.0]],
-                None,
+                Some(("$CYT", "BD FACSymphony")),
             ),
         );
         let bundle_path = temp_bundle_path("portable");
@@ -8635,6 +8771,10 @@ mod tests {
             manifest.contains("\"source_stable_hash\""),
             "bundle manifest should include copied-source byte hash: {manifest}"
         );
+        assert!(
+            manifest.contains("\"acquisition_hash\""),
+            "bundle manifest should include parsed acquisition metadata hash: {manifest}"
+        );
         let bundled_sample_path = bundle_path.join("samples/001-bundle-sample.fcs");
         assert!(bundled_sample_path.exists());
 
@@ -8651,6 +8791,14 @@ mod tests {
                 .and_then(|sample| sample.get("id"))
                 .and_then(JsonValue::as_str),
             Some("bundle-sample")
+        );
+        assert_eq!(
+            loaded
+                .get("sample")
+                .and_then(|sample| sample.get("acquisition"))
+                .and_then(|acquisition| acquisition.get("cytometer"))
+                .and_then(JsonValue::as_str),
+            Some("BD FACSymphony")
         );
         assert_eq!(
             loaded.get("command_count").and_then(JsonValue::as_u64),
@@ -9785,6 +9933,18 @@ mod tests {
         rows: Vec<Vec<f64>>,
         extra_metadata: Option<(&str, &str)>,
     ) -> Vec<u8> {
+        build_test_fcs_with_extra_metadata(
+            channels,
+            rows,
+            extra_metadata.into_iter().collect::<Vec<_>>(),
+        )
+    }
+
+    fn build_test_fcs_with_extra_metadata(
+        channels: Vec<&str>,
+        rows: Vec<Vec<f64>>,
+        extra_metadata: Vec<(&str, &str)>,
+    ) -> Vec<u8> {
         let delimiter = '/';
         let event_count = rows.len();
         let parameter_count = channels.len();
@@ -9804,7 +9964,7 @@ mod tests {
             metadata.push((format!("$P{channel_index}R"), "262144".to_string()));
         }
 
-        if let Some((key, value)) = extra_metadata {
+        for (key, value) in extra_metadata {
             metadata.push((key.to_string(), value.to_string()));
         }
 
