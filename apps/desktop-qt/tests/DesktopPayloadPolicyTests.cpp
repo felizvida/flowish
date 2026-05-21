@@ -1,9 +1,15 @@
 #include "../src/DesktopFigureExport.h"
+#include "../src/DesktopImportDiscovery.h"
 #include "../src/DesktopPayloadPolicy.h"
 
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QIODevice>
 #include <QList>
 #include <QRectF>
 #include <QSizeF>
+#include <QTemporaryDir>
 #include <QtGlobal>
 #include <QVariantMap>
 
@@ -18,6 +24,16 @@ int expect(bool condition, const char *message) {
 
 bool closeTo(qreal actual, qreal expected) {
     return qAbs(actual - expected) < 0.001;
+}
+
+bool writeTestFile(const QString &path) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        return false;
+    }
+    file.write("test");
+    return true;
 }
 
 }  // namespace
@@ -220,6 +236,53 @@ int main() {
             return 1;
         }
         if (expect(unavailable.shouldClearComparison, "error status should clear cached comparison")) {
+            return 1;
+        }
+    }
+
+    {
+        QTemporaryDir directory;
+        if (expect(directory.isValid(), "temporary directory should be valid")) {
+            return 1;
+        }
+        const QString root = directory.path();
+        if (expect(writeTestFile(root + "/zeta.FCS"), "should write uppercase FCS")) {
+            return 1;
+        }
+        if (expect(writeTestFile(root + "/alpha.fcs"), "should write lowercase FCS")) {
+            return 1;
+        }
+        if (expect(writeTestFile(root + "/nested/beta.fCs"), "should write nested FCS")) {
+            return 1;
+        }
+        if (expect(writeTestFile(root + "/nested/readme.txt"), "should write ignored txt")) {
+            return 1;
+        }
+
+        const QStringList files = discoverFcsFilesInFolder(root);
+        if (expect(files.size() == 3, "folder discovery should find three FCS files")) {
+            return 1;
+        }
+        if (expect(files.at(0).endsWith("/alpha.fcs"), "folder discovery should sort alpha first")) {
+            return 1;
+        }
+        if (expect(files.at(1).endsWith("/nested/beta.fCs"), "folder discovery should include nested files")) {
+            return 1;
+        }
+        if (expect(files.at(2).endsWith("/zeta.FCS"), "folder discovery should sort zeta last")) {
+            return 1;
+        }
+    }
+
+    {
+        QTemporaryDir directory;
+        if (expect(directory.isValid(), "empty temporary directory should be valid")) {
+            return 1;
+        }
+        if (expect(discoverFcsFilesInFolder(directory.path()).isEmpty(), "empty folder should have no FCS files")) {
+            return 1;
+        }
+        if (expect(discoverFcsFilesInFolder(QString()).isEmpty(), "blank folder path should have no FCS files")) {
             return 1;
         }
     }

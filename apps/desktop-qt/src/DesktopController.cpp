@@ -1,5 +1,6 @@
 #include "DesktopController.h"
 #include "DesktopFigureExport.h"
+#include "DesktopImportDiscovery.h"
 #include "DesktopPayloadPolicy.h"
 
 #include <QColor>
@@ -399,6 +400,16 @@ void DesktopController::importFcsFiles() {
     }
 }
 
+void DesktopController::importFcsFolder() {
+    const QString folderPath = QFileDialog::getExistingDirectory(
+        nullptr,
+        tr("Import FCS Folder"),
+        QString());
+    if (!folderPath.isEmpty()) {
+        loadSampleFolder(folderPath);
+    }
+}
+
 bool DesktopController::loadSampleFiles(const QStringList &paths) {
     if (session_ == nullptr) {
         setLastError("Desktop session is unavailable");
@@ -428,6 +439,15 @@ bool DesktopController::loadSampleFiles(const QStringList &paths) {
         setWorkspacePath(QString());
     }
     return imported;
+}
+
+bool DesktopController::loadSampleFolder(const QString &folderPath) {
+    const QStringList paths = discoverFcsFilesInFolder(folderPath);
+    if (paths.isEmpty()) {
+        setLastError("No FCS files were found in the selected folder");
+        return false;
+    }
+    return loadSampleFiles(paths);
 }
 
 void DesktopController::saveWorkspaceAs() {

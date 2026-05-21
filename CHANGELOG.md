@@ -20,6 +20,7 @@
 - Added explicit `$NEXTDATA` detection and CLI reporting so follow-on FCS data-set offsets are visible during inspection
 - Added chained FCS data-set parsing via `$NEXTDATA` plus `inspect-fcs-datasets` CLI commands for multi-data-set inspection
 - Added desktop import fan-out for chained FCS `$NEXTDATA` files, with workspace persistence of each sample's source data-set index
+- Added recursive desktop FCS folder import with deterministic path ordering
 - Added portable-bundle source deduplication so samples from the same FCS file share one copied source while retaining per-data-set provenance
 - Added typed FCS acquisition/provenance metadata parsing and CLI reporting for file, date/time, cytometer, sample, operator, plate, and well fields
 - Surfaced parsed FCS acquisition metadata in desktop snapshots and portable workspace integrity hashes

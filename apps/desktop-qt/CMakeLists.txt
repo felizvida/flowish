@@ -48,6 +48,8 @@ add_executable(flowjoish-desktop
     src/DesktopController.h
     src/DesktopFigureExport.cpp
     src/DesktopFigureExport.h
+    src/DesktopImportDiscovery.cpp
+    src/DesktopImportDiscovery.h
     src/DesktopPayloadPolicy.cpp
     src/DesktopPayloadPolicy.h
     src/HistogramPlotItem.cpp
@@ -76,6 +78,8 @@ enable_testing()
 add_executable(flowjoish-desktop-policy-tests
     src/DesktopFigureExport.cpp
     src/DesktopFigureExport.h
+    src/DesktopImportDiscovery.cpp
+    src/DesktopImportDiscovery.h
     src/DesktopPayloadPolicy.cpp
     src/DesktopPayloadPolicy.h
     tests/DesktopPayloadPolicyTests.cpp

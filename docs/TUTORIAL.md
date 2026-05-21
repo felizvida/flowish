@@ -35,7 +35,7 @@ When Parallax opens, it loads a demo sample with two scatter plots and a histogr
 - `CD3 vs CD4`
 - a histogram for the first analysis channel
 
-If you want to use real files instead, click `Import FCS Files` and choose one or more `.fcs` files. The rest of the interaction model stays the same, but the exact plots and preset availability will depend on the channels in your imported sample.
+If you want to use real files instead, click `Import FCS Files` and choose one or more `.fcs` files, or click `Import FCS Folder` to recursively import an experiment folder. The rest of the interaction model stays the same, but the exact plots and preset availability will depend on the channels in your imported sample.
 
 ## Step 1. Start from All Events
 

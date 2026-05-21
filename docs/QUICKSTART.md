@@ -55,8 +55,7 @@ When the window opens, Parallax loads a built-in demo sample so you can exercise
 
 To work with real data:
 
-- click `Import FCS Files`
-- choose one or more `.fcs` files
+- click `Import FCS Files` and choose one or more `.fcs` files, or click `Import FCS Folder` to recursively import every `.fcs` file in an experiment folder
 - use the sample list in the left rail to switch between imported samples
 - if the sample includes a parsed spillover matrix, use `Apply Parsed Compensation`
 - paste an FCS spillover string into `Manual Compensation Override` when you need to replace the parsed matrix; QC will mark the source as an override

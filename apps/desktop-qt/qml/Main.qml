@@ -482,6 +482,11 @@ ApplicationWindow {
                                 onClicked: desktopController.importFcsFiles()
                             }
 
+                            Button {
+                                text: "Import FCS Folder"
+                                onClicked: desktopController.importFcsFolder()
+                            }
+
                             Row {
                                 spacing: 10
 

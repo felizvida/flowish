@@ -67,6 +67,8 @@ public:
     Q_INVOKABLE bool canApplyPreset(const QString &presetId) const;
     Q_INVOKABLE void importFcsFiles();
     Q_INVOKABLE bool loadSampleFiles(const QStringList &paths);
+    Q_INVOKABLE void importFcsFolder();
+    Q_INVOKABLE bool loadSampleFolder(const QString &folderPath);
     Q_INVOKABLE void saveWorkspaceAs();
     Q_INVOKABLE bool saveWorkspaceToFile(const QString &path);
     Q_INVOKABLE void saveWorkspaceBundleAs();

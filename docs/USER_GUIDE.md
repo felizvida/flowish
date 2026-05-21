@@ -71,6 +71,7 @@ Parallax can operate on the bundled demo sample or on one or many imported `.fcs
 How it works today:
 
 - Click `Import FCS Files` to load one or more files from disk
+- Click `Import FCS Folder` to recursively discover `.fcs` files in an experiment folder and import them in deterministic path order
 - Each imported single-data-set file becomes a sample inside the same local Rust session
 - Chained FCS files with `$NEXTDATA` offsets are split into one desktop sample per data set
 - The sample list lets you switch active samples without restarting the desktop
@@ -362,7 +363,7 @@ They are useful for smoke testing or for comparing your manual gating results ag
 
 ## Demo Sample And Real Files
 
-The desktop still opens into a small embedded demo sample, but it no longer stops there. You can replace the demo session by importing one or many real `.fcs` files from disk.
+The desktop still opens into a small embedded demo sample, but it no longer stops there. You can replace the demo session by importing one or many real `.fcs` files from disk or by importing a whole folder of `.fcs` files.
 
 Current implication:
 
