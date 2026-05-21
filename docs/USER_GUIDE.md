@@ -210,6 +210,7 @@ Parallax now includes a small replayable formula layer for the currently selecte
 What you can configure today:
 
 - `Positive Fraction`: fraction of matched events with one channel at or above a threshold
+- `Median Signal`: median marker intensity for one channel in the selected population
 - `Mean Ratio`: mean of one channel divided by the mean of another channel
 
 How it behaves:
@@ -223,7 +224,7 @@ How it behaves:
 
 Current limit:
 
-- derived metrics are limited to the two built-in formulas above; there is no free-form expression editor yet
+- derived metrics are limited to the built-in formulas above; there is no free-form expression editor yet
 
 ## Batch Workflows
 

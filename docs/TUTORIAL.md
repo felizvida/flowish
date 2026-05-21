@@ -215,6 +215,7 @@ Use the `Derived Metric` panel in the left rail while your child population is s
 Try one of these:
 
 - `Positive Fraction` on `CD3` with a threshold near `2.0`
+- `Median Signal` on `CD3` to compare marker intensity
 - `Mean Ratio` with `CD4` as the numerator and `CD3` as the denominator
 
 Expected result:

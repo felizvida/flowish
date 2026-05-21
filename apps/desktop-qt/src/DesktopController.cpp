@@ -734,6 +734,19 @@ bool DesktopController::setDerivedMetricPositiveFraction(
     return setDerivedMetric(metric);
 }
 
+bool DesktopController::setDerivedMetricMedianSignal(const QString &channel) {
+    const QString trimmedChannel = channel.trimmed();
+    if (trimmedChannel.isEmpty()) {
+        setLastError("Derived metric channel cannot be empty");
+        return false;
+    }
+
+    QJsonObject metric;
+    metric.insert("kind", "median_signal");
+    metric.insert("channel", trimmedChannel);
+    return setDerivedMetric(metric);
+}
+
 bool DesktopController::setDerivedMetricMeanRatio(
     const QString &numeratorChannel,
     const QString &denominatorChannel) {

@@ -287,6 +287,14 @@ ApplicationWindow {
         window.derivedMetricDraftThreshold = isFinite(threshold) ? threshold.toFixed(2) : "1.00"
     }
 
+    function derivedMetricKindIndex(kind) {
+        if (kind === "median_signal")
+            return 1
+        if (kind === "mean_ratio")
+            return 2
+        return 0
+    }
+
     function formatDerivedMetricValue(value, kind) {
         const numeric = Number(value)
         if (!isFinite(numeric))
@@ -968,13 +976,16 @@ ApplicationWindow {
                                 width: parent.width
                                 model: [
                                     "Positive Fraction",
+                                    "Median Signal",
                                     "Mean Ratio"
                                 ]
-                                currentIndex: window.derivedMetricDraftKind === "mean_ratio" ? 1 : 0
+                                currentIndex: window.derivedMetricKindIndex(window.derivedMetricDraftKind)
                                 onActivated: {
-                                    window.derivedMetricDraftKind = currentIndex === 1
+                                    window.derivedMetricDraftKind = currentIndex === 2
                                             ? "mean_ratio"
-                                            : "positive_fraction"
+                                            : currentIndex === 1
+                                              ? "median_signal"
+                                              : "positive_fraction"
                                 }
                             }
 
@@ -1034,6 +1045,26 @@ ApplicationWindow {
                                     onClicked: desktopController.setDerivedMetricMeanRatio(
                                                    window.derivedMetricDraftNumeratorChannel,
                                                    window.derivedMetricDraftDenominatorChannel)
+                                }
+                            }
+
+                            Column {
+                                width: parent.width
+                                spacing: 8
+                                visible: window.derivedMetricDraftKind === "median_signal"
+
+                                ComboBox {
+                                    width: parent.width
+                                    model: desktopController.sample.channels || []
+                                    currentIndex: window.listIndex(model, window.derivedMetricDraftChannel)
+                                    onActivated: window.derivedMetricDraftChannel = model[currentIndex] || ""
+                                }
+
+                                Button {
+                                    text: "Apply Median Signal"
+                                    enabled: window.derivedMetricDraftChannel !== ""
+                                    onClicked: desktopController.setDerivedMetricMedianSignal(
+                                                   window.derivedMetricDraftChannel)
                                 }
                             }
                         }

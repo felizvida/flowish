@@ -94,6 +94,9 @@ enum DerivedMetricDefinition {
         channel: String,
         threshold: f64,
     },
+    MedianSignal {
+        channel: String,
+    },
     MeanRatio {
         numerator_channel: String,
         denominator_channel: String,
@@ -235,6 +238,7 @@ impl DerivedMetricDefinition {
             Self::PositiveFraction { channel, threshold } => {
                 format!("Positive fraction: {channel} >= {threshold:.2}")
             }
+            Self::MedianSignal { channel } => format!("Median signal: {channel}"),
             Self::MeanRatio {
                 numerator_channel,
                 denominator_channel,
@@ -245,6 +249,7 @@ impl DerivedMetricDefinition {
     fn kind_name(&self) -> &'static str {
         match self {
             Self::PositiveFraction { .. } => "positive_fraction",
+            Self::MedianSignal { .. } => "median_signal",
             Self::MeanRatio { .. } => "mean_ratio",
         }
     }
@@ -262,6 +267,11 @@ impl DerivedMetricDefinition {
                 ("label", JsonValue::String(self.label())),
                 ("channel", JsonValue::String(channel.clone())),
                 ("threshold", JsonValue::Number(*threshold)),
+            ]),
+            Self::MedianSignal { channel } => JsonValue::object([
+                ("kind", JsonValue::String(self.kind_name().to_string())),
+                ("label", JsonValue::String(self.label())),
+                ("channel", JsonValue::String(channel.clone())),
             ]),
             Self::MeanRatio {
                 numerator_channel,
@@ -305,6 +315,14 @@ impl DerivedMetricDefinition {
                     return Err("positive_fraction threshold must be finite".to_string());
                 }
                 Ok(Self::PositiveFraction { channel, threshold })
+            }
+            "median_signal" => {
+                let channel = value
+                    .get("channel")
+                    .and_then(JsonValue::as_str)
+                    .ok_or_else(|| "median_signal derived metric is missing channel".to_string())?
+                    .to_string();
+                Ok(Self::MedianSignal { channel })
             }
             "mean_ratio" => {
                 let numerator_channel = value
@@ -5291,6 +5309,15 @@ fn validate_derived_metric_for_sample(
             }
             Ok(())
         }
+        DerivedMetricDefinition::MedianSignal { channel } => {
+            if sample.channel_index(channel).is_none() {
+                return Err(format!(
+                    "derived metric channel '{}' is not present in the active sample",
+                    channel
+                ));
+            }
+            Ok(())
+        }
         DerivedMetricDefinition::MeanRatio {
             numerator_channel,
             denominator_channel,
@@ -5375,6 +5402,40 @@ fn evaluate_derived_metric(
                 }
             }
         }
+        DerivedMetricDefinition::MedianSignal { channel } => {
+            let Some(channel_index) = sample.channel_index(channel) else {
+                return DerivedMetricEvaluation {
+                    status: "missing_channel".to_string(),
+                    value: None,
+                    message: Some(format!(
+                        "Channel '{}' is not present in this sample.",
+                        channel
+                    )),
+                };
+            };
+
+            let mut values = sample
+                .events()
+                .iter()
+                .enumerate()
+                .filter(|(event_index, _)| mask.is_none_or(|mask| mask.contains(*event_index)))
+                .map(|(_, row)| row[channel_index])
+                .collect::<Vec<_>>();
+            values.sort_by(f64::total_cmp);
+
+            match median_sorted_values(&values) {
+                Some(value) => DerivedMetricEvaluation {
+                    status: "available".to_string(),
+                    value: Some(value),
+                    message: None,
+                },
+                None => DerivedMetricEvaluation {
+                    status: "empty_population".to_string(),
+                    value: None,
+                    message: Some("The selected population has zero matched events.".to_string()),
+                },
+            }
+        }
         DerivedMetricDefinition::MeanRatio {
             numerator_channel,
             denominator_channel,
@@ -5436,6 +5497,19 @@ fn evaluate_derived_metric(
                 }
             }
         }
+    }
+}
+
+fn median_sorted_values(values: &[f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+
+    if values.len() % 2 == 1 {
+        Some(values[values.len() / 2])
+    } else {
+        let upper = values.len() / 2;
+        Some((values[upper - 1] / 2.0) + (values[upper] / 2.0))
     }
 }
 
@@ -9625,6 +9699,143 @@ mod tests {
 
         let _ = fs::remove_file(alpha_path);
         let _ = fs::remove_file(beta_path);
+    }
+
+    #[test]
+    fn median_signal_derived_metric_round_trips_and_exports() {
+        let alpha_path = write_temp_test_fcs(
+            "median-metric-alpha",
+            build_test_fcs(
+                vec!["FSC-A", "SSC-A", "CD3"],
+                vec![vec![10.0, 10.0, 1.0], vec![20.0, 20.0, 5.0]],
+                None,
+            ),
+        );
+        let beta_path = write_temp_test_fcs(
+            "median-metric-beta",
+            build_test_fcs(
+                vec!["FSC-A", "SSC-A", "CD3"],
+                vec![vec![11.0, 11.0, 2.0], vec![21.0, 21.0, 8.0]],
+                None,
+            ),
+        );
+        let workspace_path = temp_workspace_path("median-metric");
+        let export_path = temp_stats_export_path("median-metric");
+
+        let mut session = DesktopSession::new().expect("session");
+        let import_payload = JsonValue::Array(vec![
+            JsonValue::String(alpha_path.to_string_lossy().to_string()),
+            JsonValue::String(beta_path.to_string_lossy().to_string()),
+        ])
+        .stringify_canonical();
+        let imported = session.import_fcs_json(&import_payload);
+        assert_eq!(
+            imported.get("status").and_then(JsonValue::as_str),
+            Some("ready")
+        );
+
+        let gate = JsonValue::object([
+            ("kind", JsonValue::String("rectangle_gate".to_string())),
+            (
+                "sample_id",
+                JsonValue::String("median-metric-alpha".to_string()),
+            ),
+            (
+                "population_id",
+                JsonValue::String("lymphocytes".to_string()),
+            ),
+            ("parent_population", JsonValue::Null),
+            ("x_channel", JsonValue::String("FSC-A".to_string())),
+            ("y_channel", JsonValue::String("SSC-A".to_string())),
+            ("x_min", JsonValue::Number(0.0)),
+            ("x_max", JsonValue::Number(30.0)),
+            ("y_min", JsonValue::Number(0.0)),
+            ("y_max", JsonValue::Number(30.0)),
+        ])
+        .stringify_canonical();
+        let _ = session.dispatch_json(&gate);
+        let _ = session.apply_active_template_to_other_samples();
+
+        let derived_metric_payload = JsonValue::object([
+            ("kind", JsonValue::String("median_signal".to_string())),
+            ("channel", JsonValue::String("CD3".to_string())),
+        ])
+        .stringify_canonical();
+        let metric = session.set_derived_metric_from_json(&derived_metric_payload);
+        assert_eq!(
+            metric
+                .get("derived_metric")
+                .and_then(|value| value.get("kind"))
+                .and_then(JsonValue::as_str),
+            Some("median_signal")
+        );
+
+        let comparison = session.population_comparison("lymphocytes");
+        let rows = comparison
+            .get("population_comparison")
+            .and_then(|value| value.get("samples"))
+            .and_then(JsonValue::as_array)
+            .expect("comparison rows");
+        assert_eq!(
+            rows.first()
+                .and_then(|row| row.get("derived_metric_value"))
+                .and_then(JsonValue::as_f64),
+            Some(3.0)
+        );
+        assert_eq!(
+            rows.get(1)
+                .and_then(|row| row.get("derived_metric_value"))
+                .and_then(JsonValue::as_f64),
+            Some(5.0)
+        );
+        assert_eq!(
+            rows.get(1)
+                .and_then(|row| row.get("derived_metric_delta_value"))
+                .and_then(JsonValue::as_f64),
+            Some(2.0)
+        );
+
+        let saved = session.save_workspace(workspace_path.to_string_lossy().as_ref());
+        assert_eq!(
+            saved.get("status").and_then(JsonValue::as_str),
+            Some("ready")
+        );
+
+        let mut reopened = DesktopSession::new().expect("session");
+        let loaded = reopened.load_workspace(workspace_path.to_string_lossy().as_ref());
+        assert_eq!(
+            loaded
+                .get("derived_metric")
+                .and_then(|value| value.get("kind"))
+                .and_then(JsonValue::as_str),
+            Some("median_signal")
+        );
+        assert_eq!(
+            loaded
+                .get("derived_metric")
+                .and_then(|value| value.get("channel"))
+                .and_then(JsonValue::as_str),
+            Some("CD3")
+        );
+
+        let exported = reopened.export_population_derived_metric_csv(
+            "lymphocytes",
+            export_path.to_string_lossy().as_ref(),
+        );
+        assert_eq!(
+            exported.get("status").and_then(JsonValue::as_str),
+            Some("ready")
+        );
+        let csv = fs::read_to_string(&export_path).expect("derived metric csv");
+        assert!(csv.contains("median_signal"));
+        assert!(csv.contains("Median signal: CD3"));
+        assert!(csv.contains(",3.000000,"));
+        assert!(csv.contains(",5.000000,2.000000,"));
+
+        let _ = fs::remove_file(alpha_path);
+        let _ = fs::remove_file(beta_path);
+        let _ = fs::remove_file(workspace_path);
+        let _ = fs::remove_file(export_path);
     }
 
     #[test]

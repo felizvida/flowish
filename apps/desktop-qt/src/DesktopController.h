@@ -88,6 +88,7 @@ public:
     Q_INVOKABLE bool loadWorkspaceBundlePath(const QString &path);
     Q_INVOKABLE bool setActiveSampleGroupLabel(const QString &groupLabel);
     Q_INVOKABLE bool setDerivedMetricPositiveFraction(const QString &channel, double threshold);
+    Q_INVOKABLE bool setDerivedMetricMedianSignal(const QString &channel);
     Q_INVOKABLE bool setDerivedMetricMeanRatio(
         const QString &numeratorChannel,
         const QString &denominatorChannel);
