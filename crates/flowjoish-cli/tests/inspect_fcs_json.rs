@@ -18,6 +18,19 @@ fn inspect_fcs_json_emits_structured_output() {
                 ("SPILLOVER", "2,FSC-A,SSC-A,1,0.1,0.2,1"),
                 ("$P1E", "4.5,1"),
                 ("$P1G", "2.25"),
+                ("$FIL", "specimen-a.fcs"),
+                ("$DATE", "2026-03-20"),
+                ("$BTIM", "10:11:12"),
+                ("$ETIM", "10:22:33"),
+                ("$CYT", "BD LSRFortessa"),
+                ("$CYTSN", "SN-42"),
+                ("$SRC", "PBMC"),
+                ("$SAMPLEID", "donor-7"),
+                ("$SMNO", "A001"),
+                ("$EXP", "activation-panel"),
+                ("$OP", "Dr. Example"),
+                ("$PLATEID", "Plate-1"),
+                ("$WELLID", "B07"),
             ],
         ),
     )
@@ -75,6 +88,65 @@ fn inspect_fcs_json_emits_structured_output() {
     assert_eq!(
         compensation.get("dimension").and_then(JsonValue::as_u64),
         Some(2)
+    );
+
+    let acquisition = parsed
+        .get("acquisition")
+        .and_then(JsonValue::as_object)
+        .expect("acquisition object");
+    assert_eq!(
+        acquisition.get("file_name").and_then(JsonValue::as_str),
+        Some("specimen-a.fcs")
+    );
+    assert_eq!(
+        acquisition.get("date").and_then(JsonValue::as_str),
+        Some("2026-03-20")
+    );
+    assert_eq!(
+        acquisition.get("begin_time").and_then(JsonValue::as_str),
+        Some("10:11:12")
+    );
+    assert_eq!(
+        acquisition.get("end_time").and_then(JsonValue::as_str),
+        Some("10:22:33")
+    );
+    assert_eq!(
+        acquisition.get("cytometer").and_then(JsonValue::as_str),
+        Some("BD LSRFortessa")
+    );
+    assert_eq!(
+        acquisition
+            .get("cytometer_serial_number")
+            .and_then(JsonValue::as_str),
+        Some("SN-42")
+    );
+    assert_eq!(
+        acquisition.get("source").and_then(JsonValue::as_str),
+        Some("PBMC")
+    );
+    assert_eq!(
+        acquisition.get("sample_id").and_then(JsonValue::as_str),
+        Some("donor-7")
+    );
+    assert_eq!(
+        acquisition.get("sample_number").and_then(JsonValue::as_str),
+        Some("A001")
+    );
+    assert_eq!(
+        acquisition.get("experiment").and_then(JsonValue::as_str),
+        Some("activation-panel")
+    );
+    assert_eq!(
+        acquisition.get("operator").and_then(JsonValue::as_str),
+        Some("Dr. Example")
+    );
+    assert_eq!(
+        acquisition.get("plate_id").and_then(JsonValue::as_str),
+        Some("Plate-1")
+    );
+    assert_eq!(
+        acquisition.get("well_id").and_then(JsonValue::as_str),
+        Some("B07")
     );
 
     let channels = parsed

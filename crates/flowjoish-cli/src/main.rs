@@ -3,7 +3,9 @@ use std::fs;
 use std::process::ExitCode;
 
 use flowjoish_core::{Command, CommandLog, JsonValue, Point2D, ReplayEnvironment, SampleFrame};
-use flowjoish_fcs::{CompensationMatrix, Endianness, FcsChannel, FcsFile, parse as parse_fcs};
+use flowjoish_fcs::{
+    CompensationMatrix, Endianness, FcsAcquisitionMetadata, FcsChannel, FcsFile, parse as parse_fcs,
+};
 
 fn main() -> ExitCode {
     match run() {
@@ -67,6 +69,13 @@ fn inspect_fcs(path: &str, as_json: bool) -> Result<(), String> {
                 compensation.dimension, compensation.dimension, compensation.source_key
             );
         }
+        let acquisition_fields = acquisition_text_fields(&parsed.acquisition);
+        if !acquisition_fields.is_empty() {
+            println!("acquisition:");
+            for (label, value) in acquisition_fields {
+                println!("  - {label}: {value}");
+            }
+        }
         println!("metadata keys: {}", parsed.metadata.len());
     }
     Ok(())
@@ -105,7 +114,93 @@ fn fcs_report_json(path: &str, parsed: &FcsFile) -> JsonValue {
             "compensation",
             compensation_json(parsed.compensation.as_ref()),
         ),
+        ("acquisition", acquisition_json(&parsed.acquisition)),
     ])
+}
+
+fn acquisition_json(acquisition: &FcsAcquisitionMetadata) -> JsonValue {
+    JsonValue::object([
+        (
+            "file_name",
+            optional_string_json(acquisition.file_name.as_deref()),
+        ),
+        ("date", optional_string_json(acquisition.date.as_deref())),
+        (
+            "begin_time",
+            optional_string_json(acquisition.begin_time.as_deref()),
+        ),
+        (
+            "end_time",
+            optional_string_json(acquisition.end_time.as_deref()),
+        ),
+        (
+            "cytometer",
+            optional_string_json(acquisition.cytometer.as_deref()),
+        ),
+        (
+            "cytometer_serial_number",
+            optional_string_json(acquisition.cytometer_serial_number.as_deref()),
+        ),
+        (
+            "source",
+            optional_string_json(acquisition.source.as_deref()),
+        ),
+        (
+            "sample_id",
+            optional_string_json(acquisition.sample_id.as_deref()),
+        ),
+        (
+            "sample_number",
+            optional_string_json(acquisition.sample_number.as_deref()),
+        ),
+        (
+            "experiment",
+            optional_string_json(acquisition.experiment.as_deref()),
+        ),
+        (
+            "operator",
+            optional_string_json(acquisition.operator.as_deref()),
+        ),
+        (
+            "plate_id",
+            optional_string_json(acquisition.plate_id.as_deref()),
+        ),
+        (
+            "well_id",
+            optional_string_json(acquisition.well_id.as_deref()),
+        ),
+    ])
+}
+
+fn acquisition_text_fields(acquisition: &FcsAcquisitionMetadata) -> Vec<(&'static str, &str)> {
+    [
+        ("file", acquisition.file_name.as_deref()),
+        ("date", acquisition.date.as_deref()),
+        ("begin_time", acquisition.begin_time.as_deref()),
+        ("end_time", acquisition.end_time.as_deref()),
+        ("cytometer", acquisition.cytometer.as_deref()),
+        (
+            "cytometer_serial_number",
+            acquisition.cytometer_serial_number.as_deref(),
+        ),
+        ("source", acquisition.source.as_deref()),
+        ("sample_id", acquisition.sample_id.as_deref()),
+        ("sample_number", acquisition.sample_number.as_deref()),
+        ("experiment", acquisition.experiment.as_deref()),
+        ("operator", acquisition.operator.as_deref()),
+        ("plate_id", acquisition.plate_id.as_deref()),
+        ("well_id", acquisition.well_id.as_deref()),
+    ]
+    .into_iter()
+    .filter_map(|(label, value)| value.map(|value| (label, value)))
+    .collect()
+}
+
+fn optional_string_json(value: Option<&str>) -> JsonValue {
+    match value {
+        Some(value) => JsonValue::String(value.to_string()),
+        None => JsonValue::Null,
+    }
 }
 
 fn channel_json(channel: &FcsChannel) -> JsonValue {

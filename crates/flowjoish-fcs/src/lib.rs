@@ -27,6 +27,23 @@ pub struct FcsChannel {
     pub gain: Option<f64>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FcsAcquisitionMetadata {
+    pub file_name: Option<String>,
+    pub date: Option<String>,
+    pub begin_time: Option<String>,
+    pub end_time: Option<String>,
+    pub cytometer: Option<String>,
+    pub cytometer_serial_number: Option<String>,
+    pub source: Option<String>,
+    pub sample_id: Option<String>,
+    pub sample_number: Option<String>,
+    pub experiment: Option<String>,
+    pub operator: Option<String>,
+    pub plate_id: Option<String>,
+    pub well_id: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FcsAmplification {
     pub decades: f64,
@@ -45,6 +62,7 @@ pub struct FcsFile {
     pub metadata: BTreeMap<String, String>,
     pub channels: Vec<FcsChannel>,
     pub compensation: Option<CompensationMatrix>,
+    pub acquisition: FcsAcquisitionMetadata,
     pub event_count: usize,
     pub parameter_count: usize,
     pub data_type: char,
@@ -132,6 +150,7 @@ pub fn parse(bytes: &[u8]) -> Result<FcsFile, FcsError> {
 
     let channels = parse_channels(&metadata, parameter_count)?;
     let compensation = parse_compensation(&metadata)?;
+    let acquisition = parse_acquisition_metadata(&metadata);
     let data_length_expectation =
         data_length_expectation(&channels, event_count, parameter_count, data_type)?;
     let (data_start, data_end) =
@@ -155,6 +174,7 @@ pub fn parse(bytes: &[u8]) -> Result<FcsFile, FcsError> {
         metadata,
         channels,
         compensation,
+        acquisition,
         event_count,
         parameter_count,
         data_type,
@@ -593,6 +613,33 @@ fn parse_finite_f64(value: &str, key: &str) -> Result<f64, FcsError> {
         )));
     }
     Ok(parsed)
+}
+
+fn parse_acquisition_metadata(metadata: &BTreeMap<String, String>) -> FcsAcquisitionMetadata {
+    FcsAcquisitionMetadata {
+        file_name: optional_text(metadata, &["$FIL", "FIL"]),
+        date: optional_text(metadata, &["$DATE", "DATE"]),
+        begin_time: optional_text(metadata, &["$BTIM", "BTIM"]),
+        end_time: optional_text(metadata, &["$ETIM", "ETIM"]),
+        cytometer: optional_text(metadata, &["$CYT", "CYT"]),
+        cytometer_serial_number: optional_text(metadata, &["$CYTSN", "CYTSN"]),
+        source: optional_text(metadata, &["$SRC", "SRC"]),
+        sample_id: optional_text(metadata, &["$SAMPLEID", "SAMPLEID", "$SMID", "SMID"]),
+        sample_number: optional_text(metadata, &["$SMNO", "SMNO"]),
+        experiment: optional_text(metadata, &["$EXP", "EXP"]),
+        operator: optional_text(metadata, &["$OP", "OP"]),
+        plate_id: optional_text(metadata, &["$PLATEID", "PLATEID"]),
+        well_id: optional_text(metadata, &["$WELLID", "WELLID"]),
+    }
+}
+
+fn optional_text(metadata: &BTreeMap<String, String>, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| {
+        metadata_value(metadata, key)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    })
 }
 
 fn parse_compensation(
@@ -1144,6 +1191,56 @@ mod tests {
             error,
             FcsError::InvalidCompensation(message) if message.contains("non-finite")
         ));
+    }
+
+    #[test]
+    fn parses_acquisition_metadata_with_tolerant_keywords() {
+        let bytes = build_test_fcs_with_extra_metadata(
+            vec!["FSC-A"],
+            vec![vec![1.0]],
+            vec![
+                ("$FIL", " specimen-a.fcs "),
+                ("date", "2026-03-20"),
+                ("BTIM", "10:11:12"),
+                ("$ETIM", "10:22:33"),
+                ("$CYT", "BD LSRFortessa"),
+                ("$CYTSN", "SN-42"),
+                ("$SRC", "PBMC"),
+                ("$SAMPLEID", "donor-7"),
+                ("$SMNO", "A001"),
+                ("$EXP", "activation-panel"),
+                ("$OP", "Dr. Example"),
+                ("$PLATEID", "Plate-1"),
+                ("$WELLID", "B07"),
+            ],
+        );
+
+        let parsed = parse(&bytes).expect("acquisition metadata fcs");
+        assert_eq!(
+            parsed.acquisition.file_name.as_deref(),
+            Some("specimen-a.fcs")
+        );
+        assert_eq!(parsed.acquisition.date.as_deref(), Some("2026-03-20"));
+        assert_eq!(parsed.acquisition.begin_time.as_deref(), Some("10:11:12"));
+        assert_eq!(parsed.acquisition.end_time.as_deref(), Some("10:22:33"));
+        assert_eq!(
+            parsed.acquisition.cytometer.as_deref(),
+            Some("BD LSRFortessa")
+        );
+        assert_eq!(
+            parsed.acquisition.cytometer_serial_number.as_deref(),
+            Some("SN-42")
+        );
+        assert_eq!(parsed.acquisition.source.as_deref(), Some("PBMC"));
+        assert_eq!(parsed.acquisition.sample_id.as_deref(), Some("donor-7"));
+        assert_eq!(parsed.acquisition.sample_number.as_deref(), Some("A001"));
+        assert_eq!(
+            parsed.acquisition.experiment.as_deref(),
+            Some("activation-panel")
+        );
+        assert_eq!(parsed.acquisition.operator.as_deref(), Some("Dr. Example"));
+        assert_eq!(parsed.acquisition.plate_id.as_deref(), Some("Plate-1"));
+        assert_eq!(parsed.acquisition.well_id.as_deref(), Some("B07"));
     }
 
     #[test]
