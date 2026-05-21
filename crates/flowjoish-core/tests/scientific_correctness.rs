@@ -199,4 +199,11 @@ fn golden_population_stats_match_expected_values() {
     assert_close(child_fl2.median.expect("FL2 median"), 1.1625045310991767);
     assert_close(child_cd4.mean.expect("CD4 mean"), 8.5);
     assert_close(child_cd4.median.expect("CD4 median"), 8.5);
+    assert_close(
+        child_cd4.geometric_mean.expect("CD4 geometric mean"),
+        72.0f64.sqrt(),
+    );
+    assert_close(child_cd4.percentile_5.expect("CD4 p5"), 8.05);
+    assert_close(child_cd4.percentile_95.expect("CD4 p95"), 8.95);
+    assert_close(child_cd4.cv.expect("CD4 CV"), 0.5 / 8.5);
 }

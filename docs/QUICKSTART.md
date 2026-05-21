@@ -66,7 +66,7 @@ To work with real data:
 - use `Export PNG` or `Export PDF` above a plot to capture a high-resolution single-plot figure with interaction controls hidden; PDFs include provenance footers
 - use `Export Plot Report PDF` in the left rail to capture the visible plot panels into one provenance-footed report page
 - look for an additional histogram panel when the sample has a suitable non-structural channel
-- review `Population Stats` in the left rail for counts, frequencies, means, and medians
+- review `Population Stats` in the left rail for counts, frequencies, means, medians, gMFI, P5/P95, and CV
 - use `Export Stats CSV` to write the active sample's population stats to disk
 - use `Apply Template To Other Samples` to copy the active sample's gate tree onto the other loaded samples
 - use the `Active Sample Group` field to label the current sample as a cohort such as `Control`, `Treated`, or `Day 7`

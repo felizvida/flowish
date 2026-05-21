@@ -1826,7 +1826,7 @@ ApplicationWindow {
                                     color: "#f7f4ed"
                                     border.width: 1
                                     border.color: "#d8ccb7"
-                                    implicitHeight: 62
+                                    implicitHeight: 82
 
                                     Column {
                                         anchors.fill: parent
@@ -1845,6 +1845,15 @@ ApplicationWindow {
                                                   + "  •  Median " + window.formatStatValue(modelData.median)
                                             color: "#6d5941"
                                             font.pixelSize: 13
+                                        }
+
+                                        Text {
+                                            text: "gMFI " + window.formatStatValue(modelData.geometric_mean)
+                                                  + "  •  P5/P95 " + window.formatStatValue(modelData.p5)
+                                                  + " / " + window.formatStatValue(modelData.p95)
+                                                  + "  •  CV " + window.formatStatValue(modelData.cv)
+                                            color: "#7c6a53"
+                                            font.pixelSize: 12
                                         }
                                     }
                                 }

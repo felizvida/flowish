@@ -204,7 +204,7 @@ Expected result:
 
 - the matched-event count reflects the selected population
 - you can see its percentage of all events and of its parent population
-- each channel shows a mean and median for the selected population
+- each channel shows mean, median, gMFI, P5/P95, and CV for the selected population
 
 If you want a file output, click `Export Stats CSV` and save the active sample's stats table.
 

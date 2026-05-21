@@ -10,6 +10,10 @@ pub struct ChannelStats {
     pub channel: String,
     pub mean: Option<f64>,
     pub median: Option<f64>,
+    pub geometric_mean: Option<f64>,
+    pub percentile_5: Option<f64>,
+    pub percentile_95: Option<f64>,
+    pub cv: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -149,19 +153,20 @@ fn channel_stats(
     values.sort_by(f64::total_cmp);
 
     let mean = mean(&values);
-    let median = if values.is_empty() {
-        None
-    } else if values.len() % 2 == 1 {
-        Some(values[values.len() / 2])
-    } else {
-        let upper = values.len() / 2;
-        Some(midpoint(values[upper - 1], values[upper]))
-    };
+    let median = percentile(&values, 0.5);
+    let geometric_mean = geometric_mean(&values);
+    let percentile_5 = percentile(&values, 0.05);
+    let percentile_95 = percentile(&values, 0.95);
+    let cv = coefficient_of_variation(&values, mean);
 
     ChannelStats {
         channel: channel.to_string(),
         mean,
         median,
+        geometric_mean,
+        percentile_5,
+        percentile_95,
+        cv,
     }
 }
 
@@ -182,8 +187,55 @@ fn mean(values: &[f64]) -> Option<f64> {
     Some(sum)
 }
 
-fn midpoint(lower: f64, upper: f64) -> f64 {
-    (lower / 2.0) + (upper / 2.0)
+fn percentile(sorted_values: &[f64], probability: f64) -> Option<f64> {
+    if sorted_values.is_empty() {
+        return None;
+    }
+
+    let probability = probability.clamp(0.0, 1.0);
+    let position = probability * (sorted_values.len().saturating_sub(1) as f64);
+    let lower_index = position.floor() as usize;
+    let upper_index = position.ceil() as usize;
+    if lower_index == upper_index {
+        return Some(sorted_values[lower_index]);
+    }
+
+    let fraction = position - lower_index as f64;
+    Some(sorted_values[lower_index] * (1.0 - fraction) + sorted_values[upper_index] * fraction)
+}
+
+fn geometric_mean(values: &[f64]) -> Option<f64> {
+    if values.is_empty() || values.iter().any(|value| *value <= 0.0) {
+        return None;
+    }
+
+    let log_values = values.iter().map(|value| value.ln()).collect::<Vec<_>>();
+    mean(&log_values).and_then(|value| {
+        let geometric = value.exp();
+        geometric.is_finite().then_some(geometric)
+    })
+}
+
+fn coefficient_of_variation(values: &[f64], mean: Option<f64>) -> Option<f64> {
+    let mean = mean?;
+    if values.is_empty() || mean.abs() <= f64::EPSILON {
+        return None;
+    }
+
+    let mut sum_squares = 0.0;
+    let mut correction = 0.0;
+    let divisor = values.len() as f64;
+    for value in values {
+        let deviation = *value - mean;
+        let addend = (deviation * deviation / divisor) - correction;
+        let next = sum_squares + addend;
+        correction = (next - sum_squares) - addend;
+        sum_squares = next;
+    }
+
+    let variance = sum_squares.max(0.0);
+    let cv = variance.sqrt() / mean.abs();
+    cv.is_finite().then_some(cv)
 }
 
 fn frequency(count: usize, total: usize) -> f64 {
@@ -200,6 +252,13 @@ mod tests {
     use crate::command::{Command, CommandLog};
     use crate::workspace::ReplayEnvironment;
     use crate::{Point2D, SampleFrame, WorkspaceState};
+
+    fn assert_close(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "expected {actual} to be close to {expected}"
+        );
+    }
 
     fn sample() -> SampleFrame {
         SampleFrame::new(
@@ -266,6 +325,24 @@ mod tests {
         assert_eq!(all_events.channel_stats[2].channel, "CD3");
         assert_eq!(all_events.channel_stats[2].mean, Some(4.75));
         assert_eq!(all_events.channel_stats[2].median, Some(4.5));
+        assert_close(
+            all_events.channel_stats[2]
+                .geometric_mean
+                .expect("CD3 geometric mean"),
+            180.0f64.powf(0.25),
+        );
+        assert_close(
+            all_events.channel_stats[2].percentile_5.expect("CD3 p5"),
+            1.45,
+        );
+        assert_close(
+            all_events.channel_stats[2].percentile_95.expect("CD3 p95"),
+            8.4,
+        );
+        assert_close(
+            all_events.channel_stats[2].cv.expect("CD3 CV"),
+            8.1875f64.sqrt() / 4.75,
+        );
 
         let child = compute_population_stats(&sample, &state, "cd3_cd4").expect("child stats");
         assert_eq!(child.matched_events, 2);
@@ -274,6 +351,15 @@ mod tests {
         assert!((child.frequency_of_parent - (2.0 / 3.0)).abs() < 1e-9);
         assert_eq!(child.channel_stats[3].mean, Some(8.5));
         assert_eq!(child.channel_stats[3].median, Some(8.5));
+        assert_close(
+            child.channel_stats[3]
+                .geometric_mean
+                .expect("CD4 geometric mean"),
+            72.0f64.sqrt(),
+        );
+        assert_close(child.channel_stats[3].percentile_5.expect("CD4 p5"), 8.05);
+        assert_close(child.channel_stats[3].percentile_95.expect("CD4 p95"), 8.95);
+        assert_close(child.channel_stats[3].cv.expect("CD4 CV"), 0.5 / 8.5);
     }
 
     #[test]
@@ -316,6 +402,8 @@ mod tests {
             .expect("stats succeed");
         assert_eq!(stats.channel_stats[0].mean, Some(0.0));
         assert_eq!(stats.channel_stats[0].median, Some(0.0));
+        assert_eq!(stats.channel_stats[0].geometric_mean, None);
+        assert_eq!(stats.channel_stats[0].cv, None);
 
         let same_sign_extremes = SampleFrame::new(
             "same-sign-extremes",
@@ -327,5 +415,8 @@ mod tests {
             .expect("stats succeed");
         assert_eq!(stats.channel_stats[0].mean, Some(f64::MAX));
         assert_eq!(stats.channel_stats[0].median, Some(f64::MAX));
+        assert_eq!(stats.channel_stats[0].percentile_5, Some(f64::MAX));
+        assert_eq!(stats.channel_stats[0].percentile_95, Some(f64::MAX));
+        assert_eq!(stats.channel_stats[0].cv, Some(0.0));
     }
 }

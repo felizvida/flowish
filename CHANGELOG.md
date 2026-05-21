@@ -24,6 +24,7 @@
 - Added typed FCS acquisition/provenance metadata parsing and CLI reporting for file, date/time, cytometer, sample, operator, plate, and well fields
 - Surfaced parsed FCS acquisition metadata in desktop snapshots and portable workspace integrity hashes
 - Added typed FCS channel scale metadata parsing for `$PnE` amplification and `$PnG` gain, with CLI JSON reporting
+- Added per-channel gMFI, P5/P95 percentiles, and coefficient-of-variation statistics to population stats, exports, and the desktop stats panel
 - Hardened FCS compensation parsing so spillover matrices reject non-finite values instead of propagating invalid scientific inputs
 - Added stale-binary detection to the real-world FCS corpus runner so parser changes are validated against current sources
 

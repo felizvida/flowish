@@ -4822,7 +4822,7 @@ fn commands_json(log: &CommandLog) -> JsonValue {
 
 fn population_stats_csv(stats: &[PopulationStats]) -> String {
     let mut output = String::from(
-        "sample_id,population_key,population_id,parent_population,matched_events,parent_events,frequency_of_all,frequency_of_parent,channel,mean,median\n",
+        "sample_id,population_key,population_id,parent_population,matched_events,parent_events,frequency_of_all,frequency_of_parent,channel,mean,median,geometric_mean,p5,p95,cv\n",
     );
     for population in stats {
         let key = stats_key(&population.population_id);
@@ -4830,7 +4830,7 @@ fn population_stats_csv(stats: &[PopulationStats]) -> String {
         for channel in &population.channel_stats {
             let _ = writeln!(
                 output,
-                "{},{},{},{},{},{},{:.6},{:.6},{},{},{}",
+                "{},{},{},{},{},{},{:.6},{:.6},{},{},{},{},{},{},{}",
                 csv_field(&population.sample_id),
                 csv_field(&key),
                 csv_field(&population.population_id),
@@ -4842,6 +4842,10 @@ fn population_stats_csv(stats: &[PopulationStats]) -> String {
                 csv_field(&channel.channel),
                 csv_number(channel.mean),
                 csv_number(channel.median),
+                csv_number(channel.geometric_mean),
+                csv_number(channel.percentile_5),
+                csv_number(channel.percentile_95),
+                csv_number(channel.cv),
             );
         }
     }
@@ -5928,20 +5932,15 @@ fn population_stats_entry_json(stats: PopulationStats) -> JsonValue {
                     .map(|channel| {
                         JsonValue::object([
                             ("channel", JsonValue::String(channel.channel)),
+                            ("mean", optional_number_json(channel.mean)),
+                            ("median", optional_number_json(channel.median)),
                             (
-                                "mean",
-                                match channel.mean {
-                                    Some(value) => JsonValue::Number(value),
-                                    None => JsonValue::Null,
-                                },
+                                "geometric_mean",
+                                optional_number_json(channel.geometric_mean),
                             ),
-                            (
-                                "median",
-                                match channel.median {
-                                    Some(value) => JsonValue::Number(value),
-                                    None => JsonValue::Null,
-                                },
-                            ),
+                            ("p5", optional_number_json(channel.percentile_5)),
+                            ("p95", optional_number_json(channel.percentile_95)),
+                            ("cv", optional_number_json(channel.cv)),
                         ])
                     })
                     .collect(),
@@ -9222,6 +9221,35 @@ mod tests {
                 .map(|values| values.len()),
             Some(4)
         );
+        let first_channel = stats
+            .get("channel_stats")
+            .and_then(JsonValue::as_array)
+            .and_then(|values| values.first())
+            .expect("first channel stats");
+        assert!(
+            first_channel
+                .get("geometric_mean")
+                .and_then(JsonValue::as_f64)
+                .is_some()
+        );
+        assert!(
+            first_channel
+                .get("p5")
+                .and_then(JsonValue::as_f64)
+                .is_some()
+        );
+        assert!(
+            first_channel
+                .get("p95")
+                .and_then(JsonValue::as_f64)
+                .is_some()
+        );
+        assert!(
+            first_channel
+                .get("cv")
+                .and_then(JsonValue::as_f64)
+                .is_some()
+        );
     }
 
     #[test]
@@ -9240,7 +9268,7 @@ mod tests {
 
         let exported = fs::read_to_string(&export_path).expect("read stats export");
         assert!(exported.starts_with(
-            "sample_id,population_key,population_id,parent_population,matched_events,parent_events,frequency_of_all,frequency_of_parent,channel,mean,median\n"
+            "sample_id,population_key,population_id,parent_population,matched_events,parent_events,frequency_of_all,frequency_of_parent,channel,mean,median,geometric_mean,p5,p95,cv\n"
         ));
         assert!(exported.contains("desktop-demo,__all__,All Events,"));
         assert!(exported.contains(",FSC-A,"));

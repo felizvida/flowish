@@ -192,6 +192,9 @@ What you can inspect today:
 - frequency of the selected population's parent
 - per-channel mean
 - per-channel median
+- per-channel gMFI, when all values in that population/channel are positive
+- per-channel P5 and P95 percentiles
+- per-channel coefficient of variation
 
 How it behaves:
 
@@ -361,7 +364,7 @@ Current implication:
 - Source-path workspace save/load is useful for active projects that stay on the same machine
 - Portable workspace bundles deduplicate imported FCS files and validate sample fingerprints, compensation hashes, acquisition metadata hashes, source data-set indices, and source-byte integrity so the analysis can move without the original acquisition folder
 - There is still no derived-data cache, compressed package format, recovery snapshot, or signed package manifest
-- custom free-form formulas, richer grouped-comparison views, density views, SVG/vector figure export, richer report layouts, and richer transform tuning are still ahead
+- custom free-form formulas, richer grouped-comparison views, density views, stain-index summaries, SVG/vector figure export, richer report layouts, and richer transform tuning are still ahead
 
 ## CLI and Backend
 
