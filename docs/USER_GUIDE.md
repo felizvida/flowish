@@ -77,7 +77,7 @@ How it works today:
 - Each sample keeps its own command log, undo state, and derived populations
 - `Save Workspace As` writes a workspace document that records sample sources, source data-set indices, active sample, per-sample command logs, and redo state
 - `Load Workspace` rebuilds the session from those sample sources and replays the saved command history
-- `Save Portable Bundle` writes a `.parallax` directory with a manifest, copied FCS files under `samples/`, and per-sample integrity metadata
+- `Save Portable Bundle` writes a `.parallax` directory with a manifest, deduplicated copied FCS files under `samples/`, and per-sample integrity metadata
 - `Load Bundle` opens the portable bundle, validates copied-source integrity, and resolves relative sample paths before replay
 
 The active sample card shows:
@@ -359,7 +359,7 @@ Current implication:
 
 - The desktop now exercises the same deterministic engine against imported files, not only the demo sample
 - Source-path workspace save/load is useful for active projects that stay on the same machine
-- Portable workspace bundles copy imported FCS files and validate sample fingerprints, compensation hashes, acquisition metadata hashes, source data-set indices, and source-byte integrity so the analysis can move without the original acquisition folder
+- Portable workspace bundles deduplicate imported FCS files and validate sample fingerprints, compensation hashes, acquisition metadata hashes, source data-set indices, and source-byte integrity so the analysis can move without the original acquisition folder
 - There is still no derived-data cache, compressed package format, recovery snapshot, or signed package manifest
 - custom free-form formulas, richer grouped-comparison views, density views, SVG/vector figure export, richer report layouts, and richer transform tuning are still ahead
 

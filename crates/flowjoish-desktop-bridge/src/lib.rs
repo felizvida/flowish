@@ -1599,7 +1599,8 @@ impl DesktopSession {
 
         let mut source_overrides = BTreeMap::new();
         let mut source_byte_integrity = BTreeMap::new();
-        for (index, sample_id) in self.sample_order.iter().enumerate() {
+        let mut bundled_sources: BTreeMap<String, (String, SourceByteIntegrity)> = BTreeMap::new();
+        for sample_id in &self.sample_order {
             let Some(info) = self.sample_info.get(sample_id) else {
                 return error_json_value(format!("missing sample info for '{sample_id}'"));
             };
@@ -1608,28 +1609,39 @@ impl DesktopSession {
             };
 
             let source = Path::new(source_path);
-            let file_name = portable_bundle_sample_file_name(index, sample_id, source);
-            let relative_path = Path::new("samples").join(file_name);
-            let destination = bundle_dir.join(&relative_path);
-            let bytes = match fs::read(source) {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    return error_json_value(format!(
-                        "failed to read sample '{}' for workspace bundle: {error}",
-                        source_path
-                    ));
-                }
-            };
-            let byte_integrity = source_byte_integrity_for_bytes(&bytes);
-            if let Err(error) = fs::write(&destination, &bytes) {
-                return error_json_value(format!(
-                    "failed to copy sample '{}' into workspace bundle: {error}",
-                    source_path
-                ));
-            }
+            let source_key = portable_bundle_source_key(source);
+            let (relative_source, byte_integrity) =
+                if let Some(existing) = bundled_sources.get(&source_key) {
+                    existing.clone()
+                } else {
+                    let source_index = bundled_sources.len();
+                    let file_name = portable_bundle_source_file_name(source_index, source);
+                    let relative_path = Path::new("samples").join(file_name);
+                    let destination = bundle_dir.join(&relative_path);
+                    let bytes = match fs::read(source) {
+                        Ok(bytes) => bytes,
+                        Err(error) => {
+                            return error_json_value(format!(
+                                "failed to read sample '{}' for workspace bundle: {error}",
+                                source_path
+                            ));
+                        }
+                    };
+                    let byte_integrity = source_byte_integrity_for_bytes(&bytes);
+                    if let Err(error) = fs::write(&destination, &bytes) {
+                        return error_json_value(format!(
+                            "failed to copy sample '{}' into workspace bundle: {error}",
+                            source_path
+                        ));
+                    }
+                    let bundled = (relative_path.to_string_lossy().to_string(), byte_integrity);
+                    bundled_sources.insert(source_key, bundled.clone());
+                    bundled
+                };
+
             source_overrides.insert(
                 sample_id.clone(),
-                WorkspaceSampleSource::FcsFile(relative_path.to_string_lossy().to_string()),
+                WorkspaceSampleSource::FcsFile(relative_source),
             );
             source_byte_integrity.insert(sample_id.clone(), byte_integrity);
         }
@@ -4555,8 +4567,20 @@ fn source_byte_integrity_for_bytes(bytes: &[u8]) -> SourceByteIntegrity {
     }
 }
 
-fn portable_bundle_sample_file_name(index: usize, sample_id: &str, source_path: &Path) -> String {
-    let stem = sanitize_path_component(sample_id);
+fn portable_bundle_source_key(source_path: &Path) -> String {
+    fs::canonicalize(source_path)
+        .unwrap_or_else(|_| source_path.to_path_buf())
+        .to_string_lossy()
+        .to_string()
+}
+
+fn portable_bundle_source_file_name(index: usize, source_path: &Path) -> String {
+    let stem = source_path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .map(sanitize_path_component)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "sample".to_string());
     let extension = source_path
         .extension()
         .and_then(|value| value.to_str())
@@ -7798,6 +7822,18 @@ mod tests {
         let bundle_manifest =
             fs::read_to_string(bundle_path.join("workspace.parallax.json")).expect("manifest");
         assert!(bundle_manifest.contains("\"source_data_set_index\":1"));
+        assert_eq!(
+            bundle_manifest
+                .matches("\"source_path\":\"samples/001-multi-dataset.fcs\"")
+                .count(),
+            2
+        );
+        assert_eq!(
+            fs::read_dir(bundle_path.join("samples"))
+                .expect("bundled samples")
+                .count(),
+            1
+        );
 
         fs::remove_file(&sample_path).expect("remove original chained source");
         let mut bundle_reopened = DesktopSession::new().expect("session");

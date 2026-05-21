@@ -37,7 +37,7 @@ Today, Parallax is an early but real workstation shell. You can launch the deskt
 - Authentic public FCS compatibility gate with `39/39` pinned files passing under `--require-all-pass`
 - Qt/QML desktop with live rectangle, polygon, quadrant, and histogram range-gate authoring plus append-only exact and drag-handle gate refinement
 - Desktop FCS import and multi-sample switching in one local session
-- Workspace save/load from source paths plus portable `.parallax` bundles that copy FCS sources into the workspace directory
+- Workspace save/load from source paths plus portable `.parallax` bundles that deduplicate copied FCS sources into the workspace directory
 - Parsed FCS compensation toggle, manual spillover override with QC, plus per-channel linear, signed-log10, asinh, biexponential, and logicle transform presets
 - Native histogram panel with population-aware highlighting, drag-authored range gates, exact min/max threshold entry, and midpoint `Low Gate` / `High Gate` shortcuts
 - High-resolution PNG, provenance-footed page PDF, and single-page plot report PDF export with interaction controls hidden during capture
@@ -56,9 +56,9 @@ Today, Parallax is an early but real workstation shell. You can launch the deskt
 ## Current Limits
 
 - Multi-factor cohort labels, group template tools, and richer cohort-review layouts are not implemented yet
-- Workspace bundles copy FCS sources and validate saved sample, compensation, acquisition metadata, and source-byte integrity today, but derived caches, recovery snapshots, compression, and signed package manifests are not implemented yet
+- Workspace bundles deduplicate copied FCS sources and validate saved sample, compensation, acquisition metadata, and source-byte integrity today, but derived caches, recovery snapshots, compression, and signed package manifests are not implemented yet
 - Derived metrics are limited to positive fraction and mean ratio today; custom formula editors and spreadsheet-style expressions are not implemented yet
-- Desktop import fans out chained `$NEXTDATA` FCS files as separate samples, but shared-source deduplication and per-data-set bundle packing are not optimized yet
+- Desktop import fans out chained `$NEXTDATA` FCS files as separate samples and portable bundles preserve one shared source per FCS file, but compression and partial data-set extraction are not optimized yet
 - Contour/density plot controls and reference-matched transform tuning are not implemented yet
 - SVG/vector figure export, richer report layouts, and journal style presets are not implemented yet
 - Cloud sync, jobs, and AI assistance are future phases
