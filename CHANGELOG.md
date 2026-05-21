@@ -27,6 +27,7 @@
 - Added per-channel gMFI, P5/P95 percentiles, and coefficient-of-variation statistics to population stats, exports, and the desktop stats panel
 - Added a replayable median-signal derived metric for marker-intensity workflows, with comparison, cohort, workspace, and CSV export support
 - Added a replayable gMFI-signal derived metric with explicit undefined status for non-positive matched values
+- Added a replayable stain-index derived metric that compares the selected positive population against a chosen negative/background population
 - Hardened FCS compensation parsing so spillover matrices reject non-finite values instead of propagating invalid scientific inputs
 - Added stale-binary detection to the real-world FCS corpus runner so parser changes are validated against current sources
 

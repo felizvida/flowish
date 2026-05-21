@@ -100,6 +100,10 @@ enum DerivedMetricDefinition {
     GeometricMeanSignal {
         channel: String,
     },
+    StainIndex {
+        channel: String,
+        negative_population: String,
+    },
     MeanRatio {
         numerator_channel: String,
         denominator_channel: String,
@@ -243,6 +247,17 @@ impl DerivedMetricDefinition {
             }
             Self::MedianSignal { channel } => format!("Median signal: {channel}"),
             Self::GeometricMeanSignal { channel } => format!("gMFI signal: {channel}"),
+            Self::StainIndex {
+                channel,
+                negative_population,
+            } => {
+                let background = if negative_population == "__all__" {
+                    "All Events"
+                } else {
+                    negative_population.as_str()
+                };
+                format!("Stain index: {channel} vs {background}")
+            }
             Self::MeanRatio {
                 numerator_channel,
                 denominator_channel,
@@ -255,6 +270,7 @@ impl DerivedMetricDefinition {
             Self::PositiveFraction { .. } => "positive_fraction",
             Self::MedianSignal { .. } => "median_signal",
             Self::GeometricMeanSignal { .. } => "geometric_mean_signal",
+            Self::StainIndex { .. } => "stain_index",
             Self::MeanRatio { .. } => "mean_ratio",
         }
     }
@@ -282,6 +298,18 @@ impl DerivedMetricDefinition {
                 ("kind", JsonValue::String(self.kind_name().to_string())),
                 ("label", JsonValue::String(self.label())),
                 ("channel", JsonValue::String(channel.clone())),
+            ]),
+            Self::StainIndex {
+                channel,
+                negative_population,
+            } => JsonValue::object([
+                ("kind", JsonValue::String(self.kind_name().to_string())),
+                ("label", JsonValue::String(self.label())),
+                ("channel", JsonValue::String(channel.clone())),
+                (
+                    "negative_population",
+                    JsonValue::String(negative_population.clone()),
+                ),
             ]),
             Self::MeanRatio {
                 numerator_channel,
@@ -343,6 +371,30 @@ impl DerivedMetricDefinition {
                     })?
                     .to_string();
                 Ok(Self::GeometricMeanSignal { channel })
+            }
+            "stain_index" => {
+                let channel = value
+                    .get("channel")
+                    .and_then(JsonValue::as_str)
+                    .ok_or_else(|| "stain_index derived metric is missing channel".to_string())?
+                    .to_string();
+                let negative_population = value
+                    .get("negative_population")
+                    .and_then(JsonValue::as_str)
+                    .ok_or_else(|| {
+                        "stain_index derived metric is missing negative_population".to_string()
+                    })?
+                    .to_string();
+                if negative_population.trim().is_empty() {
+                    return Err(
+                        "stain_index derived metric negative_population cannot be empty"
+                            .to_string(),
+                    );
+                }
+                Ok(Self::StainIndex {
+                    channel,
+                    negative_population,
+                })
             }
             "mean_ratio" => {
                 let numerator_channel = value
@@ -5347,6 +5399,21 @@ fn validate_derived_metric_for_sample(
             }
             Ok(())
         }
+        DerivedMetricDefinition::StainIndex {
+            channel,
+            negative_population,
+        } => {
+            if sample.channel_index(channel).is_none() {
+                return Err(format!(
+                    "derived metric channel '{}' is not present in the active sample",
+                    channel
+                ));
+            }
+            if negative_population.trim().is_empty() {
+                return Err("derived metric negative population cannot be empty".to_string());
+            }
+            Ok(())
+        }
         DerivedMetricDefinition::MeanRatio {
             numerator_channel,
             denominator_channel,
@@ -5503,6 +5570,100 @@ fn evaluate_derived_metric(
                 },
             }
         }
+        DerivedMetricDefinition::StainIndex {
+            channel,
+            negative_population,
+        } => {
+            let Some(channel_index) = sample.channel_index(channel) else {
+                return DerivedMetricEvaluation {
+                    status: "missing_channel".to_string(),
+                    value: None,
+                    message: Some(format!(
+                        "Channel '{}' is not present in this sample.",
+                        channel
+                    )),
+                };
+            };
+            let negative_mask = if negative_population == "__all__" {
+                None
+            } else {
+                match state.populations.get(negative_population) {
+                    Some(population) => Some(&population.mask),
+                    None => {
+                        return DerivedMetricEvaluation {
+                            status: "missing_population".to_string(),
+                            value: None,
+                            message: Some(format!(
+                                "Negative/background population '{}' is not present in this sample.",
+                                negative_population
+                            )),
+                        };
+                    }
+                }
+            };
+
+            let mut positive_values = channel_values_for_mask(sample, channel_index, mask);
+            let mut negative_values = channel_values_for_mask(sample, channel_index, negative_mask);
+            positive_values.sort_by(f64::total_cmp);
+            negative_values.sort_by(f64::total_cmp);
+
+            let Some(positive_median) = median_sorted_values(&positive_values) else {
+                return DerivedMetricEvaluation {
+                    status: "empty_population".to_string(),
+                    value: None,
+                    message: Some(
+                        "The selected positive population has zero matched events.".to_string(),
+                    ),
+                };
+            };
+            let Some(negative_median) = median_sorted_values(&negative_values) else {
+                return DerivedMetricEvaluation {
+                    status: "empty_population".to_string(),
+                    value: None,
+                    message: Some(
+                        "The selected negative/background population has zero matched events."
+                            .to_string(),
+                    ),
+                };
+            };
+            let Some(negative_std_dev) = population_standard_deviation(&negative_values) else {
+                return DerivedMetricEvaluation {
+                    status: "undefined".to_string(),
+                    value: None,
+                    message: Some(
+                        "The negative/background population standard deviation is unavailable."
+                            .to_string(),
+                    ),
+                };
+            };
+            if negative_std_dev <= 1e-12 {
+                return DerivedMetricEvaluation {
+                    status: "undefined".to_string(),
+                    value: None,
+                    message: Some(
+                        "The negative/background population standard deviation is zero."
+                            .to_string(),
+                    ),
+                };
+            }
+
+            let value = (positive_median - negative_median) / (2.0 * negative_std_dev);
+            if value.is_finite() {
+                DerivedMetricEvaluation {
+                    status: "available".to_string(),
+                    value: Some(value),
+                    message: None,
+                }
+            } else {
+                DerivedMetricEvaluation {
+                    status: "undefined".to_string(),
+                    value: None,
+                    message: Some(
+                        "Stain index could not be represented as a finite number.".to_string(),
+                    ),
+                }
+            }
+        }
         DerivedMetricDefinition::MeanRatio {
             numerator_channel,
             denominator_channel,
@@ -5567,6 +5728,20 @@ fn evaluate_derived_metric(
     }
 }
 
+fn channel_values_for_mask(
+    sample: &SampleFrame,
+    channel_index: usize,
+    mask: Option<&BitMask>,
+) -> Vec<f64> {
+    sample
+        .events()
+        .iter()
+        .enumerate()
+        .filter(|(event_index, _)| mask.is_none_or(|mask| mask.contains(*event_index)))
+        .map(|(_, row)| row[channel_index])
+        .collect()
+}
+
 fn median_sorted_values(values: &[f64]) -> Option<f64> {
     if values.is_empty() {
         return None;
@@ -5577,6 +5752,28 @@ fn median_sorted_values(values: &[f64]) -> Option<f64> {
     } else {
         let upper = values.len() / 2;
         Some((values[upper - 1] / 2.0) + (values[upper] / 2.0))
+    }
+}
+
+fn population_standard_deviation(values: &[f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+
+    let mean = values.iter().sum::<f64>() / values.len() as f64;
+    let variance = values
+        .iter()
+        .map(|value| {
+            let delta = value - mean;
+            delta * delta
+        })
+        .sum::<f64>()
+        / values.len() as f64;
+    let std_dev = variance.sqrt();
+    if std_dev.is_finite() {
+        Some(std_dev)
+    } else {
+        None
     }
 }
 
@@ -10088,6 +10285,155 @@ mod tests {
         let _ = fs::remove_file(beta_path);
         let _ = fs::remove_file(gamma_path);
         let _ = fs::remove_file(workspace_path);
+    }
+
+    #[test]
+    fn stain_index_derived_metric_round_trips_and_exports() {
+        let sample_path = write_temp_test_fcs(
+            "stain-index-metric",
+            build_test_fcs(
+                vec!["FSC-A", "SSC-A", "CD3"],
+                vec![
+                    vec![10.0, 10.0, 1.0],
+                    vec![11.0, 11.0, 3.0],
+                    vec![50.0, 50.0, 8.0],
+                    vec![51.0, 51.0, 12.0],
+                ],
+                None,
+            ),
+        );
+        let workspace_path = temp_workspace_path("stain-index-metric");
+        let export_path = temp_stats_export_path("stain-index-metric");
+
+        let mut session = DesktopSession::new().expect("session");
+        let import_payload = JsonValue::Array(vec![JsonValue::String(
+            sample_path.to_string_lossy().to_string(),
+        )])
+        .stringify_canonical();
+        let imported = session.import_fcs_json(&import_payload);
+        assert_eq!(
+            imported.get("status").and_then(JsonValue::as_str),
+            Some("ready")
+        );
+
+        let negative_gate = JsonValue::object([
+            ("kind", JsonValue::String("rectangle_gate".to_string())),
+            (
+                "sample_id",
+                JsonValue::String("stain-index-metric".to_string()),
+            ),
+            ("population_id", JsonValue::String("negative".to_string())),
+            ("parent_population", JsonValue::Null),
+            ("x_channel", JsonValue::String("FSC-A".to_string())),
+            ("y_channel", JsonValue::String("SSC-A".to_string())),
+            ("x_min", JsonValue::Number(0.0)),
+            ("x_max", JsonValue::Number(20.0)),
+            ("y_min", JsonValue::Number(0.0)),
+            ("y_max", JsonValue::Number(20.0)),
+        ])
+        .stringify_canonical();
+        assert_eq!(
+            session
+                .dispatch_json(&negative_gate)
+                .get("status")
+                .and_then(JsonValue::as_str),
+            Some("ready")
+        );
+        let positive_gate = JsonValue::object([
+            ("kind", JsonValue::String("rectangle_gate".to_string())),
+            (
+                "sample_id",
+                JsonValue::String("stain-index-metric".to_string()),
+            ),
+            ("population_id", JsonValue::String("positive".to_string())),
+            ("parent_population", JsonValue::Null),
+            ("x_channel", JsonValue::String("FSC-A".to_string())),
+            ("y_channel", JsonValue::String("SSC-A".to_string())),
+            ("x_min", JsonValue::Number(40.0)),
+            ("x_max", JsonValue::Number(60.0)),
+            ("y_min", JsonValue::Number(40.0)),
+            ("y_max", JsonValue::Number(60.0)),
+        ])
+        .stringify_canonical();
+        assert_eq!(
+            session
+                .dispatch_json(&positive_gate)
+                .get("status")
+                .and_then(JsonValue::as_str),
+            Some("ready")
+        );
+
+        let derived_metric_payload = JsonValue::object([
+            ("kind", JsonValue::String("stain_index".to_string())),
+            ("channel", JsonValue::String("CD3".to_string())),
+            (
+                "negative_population",
+                JsonValue::String("negative".to_string()),
+            ),
+        ])
+        .stringify_canonical();
+        let metric = session.set_derived_metric_from_json(&derived_metric_payload);
+        assert_eq!(
+            metric
+                .get("derived_metric")
+                .and_then(|value| value.get("kind"))
+                .and_then(JsonValue::as_str),
+            Some("stain_index")
+        );
+
+        let comparison = session.population_comparison("positive");
+        let rows = comparison
+            .get("population_comparison")
+            .and_then(|value| value.get("samples"))
+            .and_then(JsonValue::as_array)
+            .expect("comparison rows");
+        assert_close(
+            rows.first()
+                .and_then(|row| row.get("derived_metric_value"))
+                .and_then(JsonValue::as_f64)
+                .expect("stain index"),
+            4.0,
+        );
+
+        let saved = session.save_workspace(workspace_path.to_string_lossy().as_ref());
+        assert_eq!(
+            saved.get("status").and_then(JsonValue::as_str),
+            Some("ready")
+        );
+
+        let mut reopened = DesktopSession::new().expect("session");
+        let loaded = reopened.load_workspace(workspace_path.to_string_lossy().as_ref());
+        assert_eq!(
+            loaded
+                .get("derived_metric")
+                .and_then(|value| value.get("kind"))
+                .and_then(JsonValue::as_str),
+            Some("stain_index")
+        );
+        assert_eq!(
+            loaded
+                .get("derived_metric")
+                .and_then(|value| value.get("negative_population"))
+                .and_then(JsonValue::as_str),
+            Some("negative")
+        );
+
+        let exported = reopened.export_population_derived_metric_csv(
+            "positive",
+            export_path.to_string_lossy().as_ref(),
+        );
+        assert_eq!(
+            exported.get("status").and_then(JsonValue::as_str),
+            Some("ready")
+        );
+        let csv = fs::read_to_string(&export_path).expect("derived metric csv");
+        assert!(csv.contains("stain_index"));
+        assert!(csv.contains("Stain index: CD3 vs negative"));
+        assert!(csv.contains(",4.000000,"));
+
+        let _ = fs::remove_file(sample_path);
+        let _ = fs::remove_file(workspace_path);
+        let _ = fs::remove_file(export_path);
     }
 
     #[test]

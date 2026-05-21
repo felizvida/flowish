@@ -70,7 +70,7 @@ To work with real data:
 - use `Export Stats CSV` to write the active sample's population stats to disk
 - use `Apply Template To Other Samples` to copy the active sample's gate tree onto the other loaded samples
 - use the `Active Sample Group` field to label the current sample as a cohort such as `Control`, `Treated`, or `Day 7`
-- use the `Derived Metric` panel to configure a replayable `Positive Fraction`, `Median Signal`, `gMFI Signal`, or `Mean Ratio` for the selected population
+- use the `Derived Metric` panel to configure a replayable `Positive Fraction`, `Median Signal`, `gMFI Signal`, `Stain Index`, or `Mean Ratio` for the selected population
 - review `Cross-Sample Comparison` to compare the selected population across the loaded samples
 - review `Cohort Summary` to compare group-level means for the selected population
 - use `Export Selected Comparison CSV` to write just that selected population comparison to disk

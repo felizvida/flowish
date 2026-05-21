@@ -19,6 +19,7 @@ ApplicationWindow {
     property string derivedMetricDraftChannel: ""
     property string derivedMetricDraftNumeratorChannel: ""
     property string derivedMetricDraftDenominatorChannel: ""
+    property string derivedMetricDraftNegativePopulation: "__all__"
     property string derivedMetricDraftThreshold: "1.00"
     property bool figureExportInProgress: false
     property bool showPlotViewEditors: false
@@ -274,6 +275,23 @@ ApplicationWindow {
         return channels[index]
     }
 
+    function fallbackNegativePopulationKey() {
+        const populations = desktopController.populations || []
+        for (let i = 0; i < populations.length; ++i) {
+            if (populations[i].key !== desktopController.selectedPopulationKey)
+                return populations[i].key
+        }
+        return "__all__"
+    }
+
+    function populationIndex(populations, key) {
+        for (let i = 0; i < populations.length; ++i) {
+            if (populations[i].key === key)
+                return i
+        }
+        return populations.length > 0 ? 0 : -1
+    }
+
     function syncDerivedMetricDraft() {
         const metric = desktopController.derivedMetric || {}
         const channels = window.metricChannels()
@@ -283,6 +301,8 @@ ApplicationWindow {
                 metric.numerator_channel || window.fallbackChannel(channels, 0)
         window.derivedMetricDraftDenominatorChannel =
                 metric.denominator_channel || window.fallbackChannel(channels, channels.length > 1 ? 1 : 0)
+        window.derivedMetricDraftNegativePopulation =
+                metric.negative_population || window.fallbackNegativePopulationKey()
         const threshold = Number(metric.threshold)
         window.derivedMetricDraftThreshold = isFinite(threshold) ? threshold.toFixed(2) : "1.00"
     }
@@ -292,8 +312,10 @@ ApplicationWindow {
             return 1
         if (kind === "geometric_mean_signal")
             return 2
-        if (kind === "mean_ratio")
+        if (kind === "stain_index")
             return 3
+        if (kind === "mean_ratio")
+            return 4
         return 0
     }
 
@@ -980,12 +1002,15 @@ ApplicationWindow {
                                     "Positive Fraction",
                                     "Median Signal",
                                     "gMFI Signal",
+                                    "Stain Index",
                                     "Mean Ratio"
                                 ]
                                 currentIndex: window.derivedMetricKindIndex(window.derivedMetricDraftKind)
                                 onActivated: {
-                                    window.derivedMetricDraftKind = currentIndex === 3
+                                    window.derivedMetricDraftKind = currentIndex === 4
                                             ? "mean_ratio"
+                                            : currentIndex === 3
+                                              ? "stain_index"
                                             : currentIndex === 2
                                               ? "geometric_mean_signal"
                                               : currentIndex === 1
@@ -1098,6 +1123,50 @@ ApplicationWindow {
                                     enabled: window.derivedMetricDraftChannel !== ""
                                     onClicked: desktopController.setDerivedMetricGeometricMeanSignal(
                                                    window.derivedMetricDraftChannel)
+                                }
+                            }
+
+                            Column {
+                                width: parent.width
+                                spacing: 8
+                                visible: window.derivedMetricDraftKind === "stain_index"
+
+                                ComboBox {
+                                    width: parent.width
+                                    model: desktopController.sample.channels || []
+                                    currentIndex: window.listIndex(model, window.derivedMetricDraftChannel)
+                                    onActivated: window.derivedMetricDraftChannel = model[currentIndex] || ""
+                                }
+
+                                ComboBox {
+                                    width: parent.width
+                                    model: desktopController.populations || []
+                                    textRole: "population_id"
+                                    currentIndex: window.populationIndex(
+                                                      model,
+                                                      window.derivedMetricDraftNegativePopulation)
+                                    onActivated: {
+                                        const population = model[currentIndex] || ({})
+                                        window.derivedMetricDraftNegativePopulation =
+                                                population.key || "__all__"
+                                    }
+                                }
+
+                                Text {
+                                    width: parent.width
+                                    text: "Uses the selected population as positive and the chosen population as negative/background."
+                                    color: "#7c6a53"
+                                    font.pixelSize: 12
+                                    wrapMode: Text.WordWrap
+                                }
+
+                                Button {
+                                    text: "Apply Stain Index"
+                                    enabled: window.derivedMetricDraftChannel !== ""
+                                             && window.derivedMetricDraftNegativePopulation !== ""
+                                    onClicked: desktopController.setDerivedMetricStainIndex(
+                                                   window.derivedMetricDraftChannel,
+                                                   window.derivedMetricDraftNegativePopulation)
                                 }
                             }
                         }

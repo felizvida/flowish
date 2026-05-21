@@ -8,7 +8,7 @@
 
 Parallax is a local-first cytometry workstation built around one shared Rust engine, an explicit command log, and a native Qt/QML desktop. It is designed for teams who care about speed, deterministic results, and a clean handoff between interactive desktop work and reproducible execution.
 
-Today, Parallax is an early but real workstation shell. You can launch the desktop, start from the bundled demo sample or import one or many `.fcs` files, switch between samples inside one local session, inspect parsed acquisition provenance, assign cohort labels to samples, author rectangle, polygon, quadrant, and histogram range gates, refine selected rectangle, polygon, and range gates directly from plot handles, inspect a native histogram view for channel distributions, review per-population counts, frequencies, means, medians, gMFI, P5/P95 percentiles, and CV, define replayable derived metrics such as positive fractions, median marker intensity, gMFI signal, and mean ratios, compare the selected population across loaded samples, inspect grouped cohort summaries, export active-sample, selected-population, derived-metric, cohort-summary, or batch stats to CSV, apply or override compensation with QC feedback, save portable workspace bundles, export high-resolution PNG and PDF plot figures, create a single-page plot report PDF from the visible panels, adjust plot views through explicit view actions, inspect the command log, and undo or redo gate actions through the same replayable state model.
+Today, Parallax is an early but real workstation shell. You can launch the desktop, start from the bundled demo sample or import one or many `.fcs` files, switch between samples inside one local session, inspect parsed acquisition provenance, assign cohort labels to samples, author rectangle, polygon, quadrant, and histogram range gates, refine selected rectangle, polygon, and range gates directly from plot handles, inspect a native histogram view for channel distributions, review per-population counts, frequencies, means, medians, gMFI, P5/P95 percentiles, and CV, define replayable derived metrics such as positive fractions, median marker intensity, gMFI signal, stain index, and mean ratios, compare the selected population across loaded samples, inspect grouped cohort summaries, export active-sample, selected-population, derived-metric, cohort-summary, or batch stats to CSV, apply or override compensation with QC feedback, save portable workspace bundles, export high-resolution PNG and PDF plot figures, create a single-page plot report PDF from the visible panels, adjust plot views through explicit view actions, inspect the command log, and undo or redo gate actions through the same replayable state model.
 
 ## Why Parallax
 
@@ -45,7 +45,7 @@ Today, Parallax is an early but real workstation shell. You can launch the deskt
 - CSV export for active-sample population stats
 - Active-sample gate-template application across the other loaded samples
 - Batch population-stats CSV export across all loaded samples
-- Derived metric controls for replayable positive-fraction, median-signal, gMFI-signal, and mean-ratio formulas on the selected population
+- Derived metric controls for replayable positive-fraction, median-signal, gMFI-signal, stain-index, and mean-ratio formulas on the selected population
 - Cross-sample comparison panel for the selected population, with deltas versus the active sample plus derived-metric values and filtered comparison/derived-metric CSV export
 - Persisted sample group labels plus cohort summary cards, cohort-level derived-metric means, and cohort-summary CSV export
 - Replayable plot-view controls for auto extents, focus-on-population, zoom in/out, drag pan, and exact manual range entry
@@ -57,7 +57,7 @@ Today, Parallax is an early but real workstation shell. You can launch the deskt
 
 - Multi-factor cohort labels, group template tools, and richer cohort-review layouts are not implemented yet
 - Workspace bundles deduplicate copied FCS sources and validate saved sample, compensation, acquisition metadata, and source-byte integrity today, but derived caches, recovery snapshots, compression, and signed package manifests are not implemented yet
-- Derived metrics are limited to positive fraction, median signal, gMFI signal, and mean ratio today; custom formula editors and spreadsheet-style expressions are not implemented yet
+- Derived metrics are limited to positive fraction, median signal, gMFI signal, stain index, and mean ratio today; custom formula editors and spreadsheet-style expressions are not implemented yet
 - Desktop import fans out chained `$NEXTDATA` FCS files as separate samples and portable bundles preserve one shared source per FCS file, but compression and partial data-set extraction are not optimized yet
 - Contour/density plot controls and reference-matched transform tuning are not implemented yet
 - SVG/vector figure export, richer report layouts, and journal style presets are not implemented yet

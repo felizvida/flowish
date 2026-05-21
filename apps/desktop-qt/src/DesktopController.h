@@ -90,6 +90,9 @@ public:
     Q_INVOKABLE bool setDerivedMetricPositiveFraction(const QString &channel, double threshold);
     Q_INVOKABLE bool setDerivedMetricMedianSignal(const QString &channel);
     Q_INVOKABLE bool setDerivedMetricGeometricMeanSignal(const QString &channel);
+    Q_INVOKABLE bool setDerivedMetricStainIndex(
+        const QString &channel,
+        const QString &negativePopulationKey);
     Q_INVOKABLE bool setDerivedMetricMeanRatio(
         const QString &numeratorChannel,
         const QString &denominatorChannel);

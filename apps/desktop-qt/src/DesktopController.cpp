@@ -760,6 +760,27 @@ bool DesktopController::setDerivedMetricGeometricMeanSignal(const QString &chann
     return setDerivedMetric(metric);
 }
 
+bool DesktopController::setDerivedMetricStainIndex(
+    const QString &channel,
+    const QString &negativePopulationKey) {
+    const QString trimmedChannel = channel.trimmed();
+    const QString trimmedNegativePopulation = negativePopulationKey.trimmed();
+    if (trimmedChannel.isEmpty()) {
+        setLastError("Derived metric channel cannot be empty");
+        return false;
+    }
+    if (trimmedNegativePopulation.isEmpty()) {
+        setLastError("Derived metric negative/background population cannot be empty");
+        return false;
+    }
+
+    QJsonObject metric;
+    metric.insert("kind", "stain_index");
+    metric.insert("channel", trimmedChannel);
+    metric.insert("negative_population", trimmedNegativePopulation);
+    return setDerivedMetric(metric);
+}
+
 bool DesktopController::setDerivedMetricMeanRatio(
     const QString &numeratorChannel,
     const QString &denominatorChannel) {

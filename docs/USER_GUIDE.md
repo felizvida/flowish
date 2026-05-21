@@ -212,6 +212,7 @@ What you can configure today:
 - `Positive Fraction`: fraction of matched events with one channel at or above a threshold
 - `Median Signal`: median marker intensity for one channel in the selected population
 - `gMFI Signal`: geometric mean marker intensity for one channel, reported only when matched values are strictly positive
+- `Stain Index`: selected-population median minus negative/background median, divided by twice the negative/background standard deviation
 - `Mean Ratio`: mean of one channel divided by the mean of another channel
 
 How it behaves:
@@ -220,7 +221,7 @@ How it behaves:
 - metric evaluation uses the same processed sample state as gating, transforms, compensation, and stats
 - the selected population comparison shows the per-sample metric value and delta versus the active sample
 - the cohort summary shows the cohort-level mean of that metric and delta versus the active cohort
-- if a sample is missing the selected population or the configured channel, Parallax reports that explicitly instead of fabricating a value
+- if a sample is missing the selected population, configured channel, or configured stain-index background population, Parallax reports that explicitly instead of fabricating a value
 - `Export Derived Metric CSV` writes the selected population's per-sample derived-metric table to disk
 
 Current limit:
@@ -366,7 +367,7 @@ Current implication:
 - Source-path workspace save/load is useful for active projects that stay on the same machine
 - Portable workspace bundles deduplicate imported FCS files and validate sample fingerprints, compensation hashes, acquisition metadata hashes, source data-set indices, and source-byte integrity so the analysis can move without the original acquisition folder
 - There is still no derived-data cache, compressed package format, recovery snapshot, or signed package manifest
-- custom free-form formulas, richer grouped-comparison views, density views, stain-index summaries, SVG/vector figure export, richer report layouts, and richer transform tuning are still ahead
+- custom free-form formulas, richer grouped-comparison views, density views, SVG/vector figure export, richer report layouts, and richer transform tuning are still ahead
 
 ## CLI and Backend
 
