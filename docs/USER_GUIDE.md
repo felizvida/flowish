@@ -71,10 +71,11 @@ Parallax can operate on the bundled demo sample or on one or many imported `.fcs
 How it works today:
 
 - Click `Import FCS Files` to load one or more files from disk
-- Each imported file becomes a sample inside the same local Rust session
+- Each imported single-data-set file becomes a sample inside the same local Rust session
+- Chained FCS files with `$NEXTDATA` offsets are split into one desktop sample per data set
 - The sample list lets you switch active samples without restarting the desktop
 - Each sample keeps its own command log, undo state, and derived populations
-- `Save Workspace As` writes a workspace document that records sample sources, active sample, per-sample command logs, and redo state
+- `Save Workspace As` writes a workspace document that records sample sources, source data-set indices, active sample, per-sample command logs, and redo state
 - `Load Workspace` rebuilds the session from those sample sources and replays the saved command history
 - `Save Portable Bundle` writes a `.parallax` directory with a manifest, copied FCS files under `samples/`, and per-sample integrity metadata
 - `Load Bundle` opens the portable bundle, validates copied-source integrity, and resolves relative sample paths before replay
@@ -358,7 +359,7 @@ Current implication:
 
 - The desktop now exercises the same deterministic engine against imported files, not only the demo sample
 - Source-path workspace save/load is useful for active projects that stay on the same machine
-- Portable workspace bundles copy imported FCS files and validate sample fingerprints, compensation hashes, acquisition metadata hashes, and source-byte integrity so the analysis can move without the original acquisition folder
+- Portable workspace bundles copy imported FCS files and validate sample fingerprints, compensation hashes, acquisition metadata hashes, source data-set indices, and source-byte integrity so the analysis can move without the original acquisition folder
 - There is still no derived-data cache, compressed package format, recovery snapshot, or signed package manifest
 - custom free-form formulas, richer grouped-comparison views, density views, SVG/vector figure export, richer report layouts, and richer transform tuning are still ahead
 

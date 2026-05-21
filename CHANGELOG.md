@@ -19,6 +19,7 @@
 - Added FCS DATA offset reconciliation that falls back to valid `$BEGINDATA`/`$ENDDATA` TEXT offsets when header offsets are stale or too short
 - Added explicit `$NEXTDATA` detection and CLI reporting so follow-on FCS data-set offsets are visible during inspection
 - Added chained FCS data-set parsing via `$NEXTDATA` plus `inspect-fcs-datasets` CLI commands for multi-data-set inspection
+- Added desktop import fan-out for chained FCS `$NEXTDATA` files, with workspace persistence of each sample's source data-set index
 - Added typed FCS acquisition/provenance metadata parsing and CLI reporting for file, date/time, cytometer, sample, operator, plate, and well fields
 - Surfaced parsed FCS acquisition metadata in desktop snapshots and portable workspace integrity hashes
 - Added typed FCS channel scale metadata parsing for `$PnE` amplification and `$PnG` gain, with CLI JSON reporting

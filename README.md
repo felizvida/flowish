@@ -33,7 +33,7 @@ Today, Parallax is an early but real workstation shell. You can launch the deskt
 ## Current Capabilities
 
 - Deterministic gating and replay in a shared Rust core
-- FCS parsing crate for ingestion and metadata inspection, including tolerant keyword lookup, DATA offset reconciliation, acquisition/provenance metadata, channel scale metadata, chained multi-data-set inspection, and float, double, ASCII, byte-aligned integer, and packed integer event payloads
+- FCS parsing crate for ingestion and metadata inspection, including tolerant keyword lookup, DATA offset reconciliation, acquisition/provenance metadata, channel scale metadata, chained multi-data-set parsing, and float, double, ASCII, byte-aligned integer, and packed integer event payloads
 - Authentic public FCS compatibility gate with `39/39` pinned files passing under `--require-all-pass`
 - Qt/QML desktop with live rectangle, polygon, quadrant, and histogram range-gate authoring plus append-only exact and drag-handle gate refinement
 - Desktop FCS import and multi-sample switching in one local session
@@ -58,7 +58,7 @@ Today, Parallax is an early but real workstation shell. You can launch the deskt
 - Multi-factor cohort labels, group template tools, and richer cohort-review layouts are not implemented yet
 - Workspace bundles copy FCS sources and validate saved sample, compensation, acquisition metadata, and source-byte integrity today, but derived caches, recovery snapshots, compression, and signed package manifests are not implemented yet
 - Derived metrics are limited to positive fraction and mean ratio today; custom formula editors and spreadsheet-style expressions are not implemented yet
-- FCS files with nonzero `$NEXTDATA` can be inspected through the CLI today, but desktop import still loads the first data set until the sample model supports fan-out
+- Desktop import fans out chained `$NEXTDATA` FCS files as separate samples, but shared-source deduplication and per-data-set bundle packing are not optimized yet
 - Contour/density plot controls and reference-matched transform tuning are not implemented yet
 - SVG/vector figure export, richer report layouts, and journal style presets are not implemented yet
 - Cloud sync, jobs, and AI assistance are future phases

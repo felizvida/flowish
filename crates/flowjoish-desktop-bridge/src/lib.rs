@@ -12,12 +12,15 @@ use flowjoish_core::{
     ReplayEnvironment, SampleAnalysisProfile, SampleFrame, StableHasher, WorkspaceState,
     apply_sample_analysis, compute_population_stats_table,
 };
-use flowjoish_fcs::{FcsAcquisitionMetadata, parse as parse_fcs};
+use flowjoish_fcs::{
+    FcsAcquisitionMetadata, FcsFile, parse as parse_fcs, parse_data_sets as parse_fcs_data_sets,
+};
 
 #[derive(Clone, Debug)]
 struct DesktopSampleInfo {
     display_name: String,
     source_path: Option<String>,
+    source_data_set_index: usize,
     group_label: String,
 }
 
@@ -919,6 +922,7 @@ struct WorkspaceSampleSpec {
     display_name: String,
     group_label: String,
     source: WorkspaceSampleSource,
+    source_data_set_index: usize,
     integrity: Option<WorkspaceSampleIntegrity>,
 }
 
@@ -991,6 +995,7 @@ impl DesktopSession {
             DesktopSampleInfo {
                 display_name: "Demo Sample".to_string(),
                 source_path: None,
+                source_data_set_index: 0,
                 group_label: default_group_label(),
             },
         );
@@ -2170,6 +2175,7 @@ impl DesktopSession {
             }
             hasher.update_str(&info.display_name);
             hasher.update_str(info.source_path.as_deref().unwrap_or(""));
+            hasher.update_u64(info.source_data_set_index as u64);
             hasher.update_str(&info.group_label);
             hasher.update_u64(self.command_log_for_sample(sample_id)?.execution_hash());
             hasher.update_u64(self.analysis_log_for_sample(sample_id)?.execution_hash());
@@ -2613,42 +2619,61 @@ impl ImportedSession {
         let mut redo_stacks = BTreeMap::new();
 
         for path in paths {
-            let sample_id = next_sample_id(path, &sample_info);
-            let display_name = sample_display_name(path);
             let bytes = fs::read(path)
                 .map_err(|error| format!("failed to read FCS file '{}': {error}", path))?;
-            let parsed = parse_fcs(&bytes)
-                .map_err(|error| format!("failed to parse FCS file '{}': {error}", path))?;
-            let compensation = parsed.compensation.clone();
-            let acquisition = parsed.acquisition.clone();
-            let sample = parsed
-                .into_sample_frame(sample_id.clone())
-                .map_err(|error| format!("failed to convert FCS file '{}': {error}", path))?;
+            let parsed_data_sets = parse_fcs_data_sets_for_import(path, &bytes)?;
+            let data_set_count = parsed_data_sets.len();
+            for (data_set_index, parsed) in parsed_data_sets.into_iter().enumerate() {
+                let sample_id =
+                    next_sample_id_for_data_set(path, data_set_index, data_set_count, &sample_info);
+                let compensation = parsed.compensation.clone();
+                let acquisition = parsed.acquisition.clone();
+                let display_name = sample_display_name_for_data_set(
+                    path,
+                    data_set_index,
+                    data_set_count,
+                    &acquisition,
+                );
+                let sample = parsed
+                    .into_sample_frame(sample_id.clone())
+                    .map_err(|error| {
+                        format!(
+                            "failed to convert FCS file '{}' data set #{}: {error}",
+                            path,
+                            data_set_index + 1
+                        )
+                    })?;
 
-            environment
-                .insert_sample(sample.clone())
-                .map_err(|error| format!("failed to import sample '{}': {error}", path))?;
-            sample_artifacts.insert(
-                sample_id.clone(),
-                DesktopSampleArtifact {
-                    raw_sample: sample,
-                    compensation,
-                    acquisition,
-                },
-            );
-            sample_order.push(sample_id.clone());
-            sample_info.insert(
-                sample_id.clone(),
-                DesktopSampleInfo {
-                    display_name,
-                    source_path: Some(path.clone()),
-                    group_label: default_group_label(),
-                },
-            );
-            command_logs.insert(sample_id.clone(), CommandLog::new());
-            analysis_logs.insert(sample_id.clone(), AnalysisActionLog::new());
-            view_logs.insert(sample_id.clone(), ViewActionLog::new());
-            redo_stacks.insert(sample_id, Vec::new());
+                environment.insert_sample(sample.clone()).map_err(|error| {
+                    format!(
+                        "failed to import sample '{}' data set #{}: {error}",
+                        path,
+                        data_set_index + 1
+                    )
+                })?;
+                sample_artifacts.insert(
+                    sample_id.clone(),
+                    DesktopSampleArtifact {
+                        raw_sample: sample,
+                        compensation,
+                        acquisition,
+                    },
+                );
+                sample_order.push(sample_id.clone());
+                sample_info.insert(
+                    sample_id.clone(),
+                    DesktopSampleInfo {
+                        display_name,
+                        source_path: Some(path.clone()),
+                        source_data_set_index: data_set_index,
+                        group_label: default_group_label(),
+                    },
+                );
+                command_logs.insert(sample_id.clone(), CommandLog::new());
+                analysis_logs.insert(sample_id.clone(), AnalysisActionLog::new());
+                view_logs.insert(sample_id.clone(), ViewActionLog::new());
+                redo_stacks.insert(sample_id, Vec::new());
+            }
         }
 
         let active_sample_id = sample_order
@@ -2682,8 +2707,12 @@ impl ImportedSession {
         let mut sample_info = BTreeMap::new();
 
         for spec in &workspace.sample_specs {
-            let artifact =
-                load_sample_artifact_from_source(&spec.source, &spec.id, spec.integrity.as_ref())?;
+            let artifact = load_sample_artifact_from_source(
+                &spec.source,
+                spec.source_data_set_index,
+                &spec.id,
+                spec.integrity.as_ref(),
+            )?;
             environment
                 .insert_sample(artifact.raw_sample.clone())
                 .map_err(|error| {
@@ -2696,6 +2725,7 @@ impl ImportedSession {
                 DesktopSampleInfo {
                     display_name: spec.display_name.clone(),
                     source_path: spec.source.path().map(str::to_string),
+                    source_data_set_index: spec.source_data_set_index,
                     group_label: normalize_group_label(&spec.group_label),
                 },
             );
@@ -3006,12 +3036,22 @@ impl WorkspaceSampleSpec {
                 ));
             }
         };
+        let source_data_set_index = match value.get("source_data_set_index") {
+            Some(JsonValue::Null) | None => 0,
+            Some(value) => value.as_u64().ok_or_else(|| {
+                format!(
+                    "workspace sample '{}' has an invalid source_data_set_index",
+                    id
+                )
+            })? as usize,
+        };
 
         Ok(Self {
             id,
             display_name,
             group_label,
             source,
+            source_data_set_index,
             integrity: match value.get("integrity") {
                 Some(JsonValue::Null) | None => None,
                 Some(value) => Some(WorkspaceSampleIntegrity::from_json_value(value)?),
@@ -3615,6 +3655,10 @@ fn sample_json(
                 Some(path) => JsonValue::String(path.clone()),
                 None => JsonValue::Null,
             },
+        ),
+        (
+            "source_data_set_index",
+            JsonValue::Number(sample_info.source_data_set_index as f64),
         ),
         (
             "event_count",
@@ -4455,6 +4499,10 @@ fn workspace_sample_json(
             },
         ),
         (
+            "source_data_set_index",
+            JsonValue::Number(sample_info.source_data_set_index as f64),
+        ),
+        (
             "integrity",
             workspace_sample_integrity_json(
                 sample,
@@ -4563,6 +4611,10 @@ fn samples_json(
                         },
                     ),
                     (
+                        "source_data_set_index",
+                        JsonValue::Number(info.source_data_set_index as f64),
+                    ),
+                    (
                         "event_count",
                         JsonValue::Number(sample.event_count() as f64),
                     ),
@@ -4578,11 +4630,18 @@ fn samples_json(
 
 fn load_sample_artifact_from_source(
     source: &WorkspaceSampleSource,
+    source_data_set_index: usize,
     sample_id: &str,
     integrity: Option<&WorkspaceSampleIntegrity>,
 ) -> Result<DesktopSampleArtifact, String> {
     match source {
         WorkspaceSampleSource::EmbeddedDemo => {
+            if source_data_set_index != 0 {
+                return Err(format!(
+                    "workspace sample '{sample_id}' declares source data set #{} for embedded demo data",
+                    source_data_set_index + 1
+                ));
+            }
             let artifact = DesktopSampleArtifact {
                 raw_sample: demo_sample(sample_id.to_string())?,
                 compensation: None,
@@ -4595,8 +4654,7 @@ fn load_sample_artifact_from_source(
             let bytes = fs::read(path)
                 .map_err(|error| format!("failed to read FCS file '{}': {error}", path))?;
             let byte_integrity = source_byte_integrity_for_bytes(&bytes);
-            let parsed = parse_fcs(&bytes)
-                .map_err(|error| format!("failed to parse FCS file '{}': {error}", path))?;
+            let parsed = parse_fcs_data_set_for_workspace(path, &bytes, source_data_set_index)?;
             let compensation = parsed.compensation.clone();
             let acquisition = parsed.acquisition.clone();
             let raw_sample = parsed
@@ -4616,6 +4674,30 @@ fn load_sample_artifact_from_source(
             Ok(artifact)
         }
     }
+}
+
+fn parse_fcs_data_set_for_workspace(
+    path: &str,
+    bytes: &[u8],
+    source_data_set_index: usize,
+) -> Result<FcsFile, String> {
+    if source_data_set_index == 0 {
+        return parse_fcs(bytes)
+            .map_err(|error| format!("failed to parse FCS file '{}': {error}", path));
+    }
+
+    let data_sets = parse_fcs_data_sets(bytes)
+        .map_err(|error| format!("failed to parse FCS data sets in '{}': {error}", path))?;
+    data_sets
+        .into_iter()
+        .nth(source_data_set_index)
+        .ok_or_else(|| {
+            format!(
+                "FCS file '{}' does not contain data set #{}",
+                path,
+                source_data_set_index + 1
+            )
+        })
 }
 
 fn validate_workspace_sample_integrity(
@@ -6697,7 +6779,27 @@ fn parse_import_paths(file_paths_json: &str) -> Result<Vec<String>, String> {
     Ok(paths)
 }
 
-fn next_sample_id(path: &str, sample_info: &BTreeMap<String, DesktopSampleInfo>) -> String {
+fn parse_fcs_data_sets_for_import(path: &str, bytes: &[u8]) -> Result<Vec<FcsFile>, String> {
+    match parse_fcs_data_sets(bytes) {
+        Ok(data_sets) => Ok(data_sets),
+        Err(chain_error) => {
+            let first = parse_fcs(bytes).map_err(|error| {
+                format!(
+                    "failed to parse FCS file '{}': {error}; chained data-set parse also failed: {chain_error}",
+                    path
+                )
+            })?;
+            Ok(vec![first])
+        }
+    }
+}
+
+fn next_sample_id_for_data_set(
+    path: &str,
+    data_set_index: usize,
+    data_set_count: usize,
+    sample_info: &BTreeMap<String, DesktopSampleInfo>,
+) -> String {
     let path = Path::new(path);
     let base = path
         .file_stem()
@@ -6706,7 +6808,12 @@ fn next_sample_id(path: &str, sample_info: &BTreeMap<String, DesktopSampleInfo>)
         .filter(|value| !value.is_empty())
         .unwrap_or("sample");
 
-    let mut candidate = base.to_string();
+    let base = if data_set_count > 1 {
+        format!("{base}-data-set-{}", data_set_index + 1)
+    } else {
+        base.to_string()
+    };
+    let mut candidate = base.clone();
     let mut suffix = 2usize;
     while sample_info.contains_key(&candidate) {
         candidate = format!("{base}-{suffix}");
@@ -6722,6 +6829,26 @@ fn sample_display_name(path: &str) -> String {
         .map(str::to_string)
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| path.to_string_lossy().to_string())
+}
+
+fn sample_display_name_for_data_set(
+    path: &str,
+    data_set_index: usize,
+    data_set_count: usize,
+    acquisition: &FcsAcquisitionMetadata,
+) -> String {
+    let base = sample_display_name(path);
+    if data_set_count <= 1 {
+        return base;
+    }
+
+    let mut label = format!("{base} #{}", data_set_index + 1);
+    if let Some(well_id) = acquisition.well_id.as_deref() {
+        label.push_str(&format!(" ({well_id})"));
+    } else if let Some(sample_number) = acquisition.sample_number.as_deref() {
+        label.push_str(&format!(" (sample {sample_number})"));
+    }
+    label
 }
 
 fn compensation_matrix_hash(compensation: Option<&CompensationMatrix>) -> u64 {
@@ -7563,6 +7690,149 @@ mod tests {
 
         let _ = fs::remove_file(alpha_path);
         let _ = fs::remove_file(beta_path);
+    }
+
+    #[test]
+    fn session_imports_chained_fcs_data_sets_as_separate_samples() {
+        let sample_path = write_temp_test_fcs("multi-dataset", build_chained_test_fcs());
+        let workspace_path = temp_workspace_path("multi-dataset-round-trip");
+        let bundle_path = temp_bundle_path("multi-dataset-bundle");
+
+        let mut session = DesktopSession::new().expect("session");
+        let import_payload = JsonValue::Array(vec![JsonValue::String(
+            sample_path.to_string_lossy().to_string(),
+        )])
+        .stringify_canonical();
+        let imported = session.import_fcs_json(&import_payload);
+        assert_eq!(
+            imported.get("status").and_then(JsonValue::as_str),
+            Some("ready")
+        );
+
+        let samples = imported
+            .get("samples")
+            .and_then(JsonValue::as_array)
+            .expect("samples");
+        assert_eq!(samples.len(), 2);
+        assert_eq!(
+            samples
+                .first()
+                .and_then(|sample| sample.get("id"))
+                .and_then(JsonValue::as_str),
+            Some("multi-dataset-data-set-1")
+        );
+        assert_eq!(
+            samples
+                .first()
+                .and_then(|sample| sample.get("source_data_set_index"))
+                .and_then(JsonValue::as_u64),
+            Some(0)
+        );
+        assert_eq!(
+            samples
+                .get(1)
+                .and_then(|sample| sample.get("id"))
+                .and_then(JsonValue::as_str),
+            Some("multi-dataset-data-set-2")
+        );
+        assert_eq!(
+            samples
+                .get(1)
+                .and_then(|sample| sample.get("source_data_set_index"))
+                .and_then(JsonValue::as_u64),
+            Some(1)
+        );
+
+        let second_snapshot = session.select_sample("multi-dataset-data-set-2");
+        assert_eq!(
+            second_snapshot
+                .get("sample")
+                .and_then(|sample| sample.get("acquisition"))
+                .and_then(|acquisition| acquisition.get("file_name"))
+                .and_then(JsonValue::as_str),
+            Some("second.fcs")
+        );
+
+        let saved = session.save_workspace(workspace_path.to_string_lossy().as_ref());
+        assert_eq!(
+            saved.get("status").and_then(JsonValue::as_str),
+            Some("ready")
+        );
+        let manifest = fs::read_to_string(&workspace_path).expect("workspace manifest");
+        assert!(manifest.contains("\"source_data_set_index\":1"));
+
+        let mut reopened = DesktopSession::new().expect("session");
+        let loaded = reopened.load_workspace(workspace_path.to_string_lossy().as_ref());
+        assert_eq!(
+            loaded.get("status").and_then(JsonValue::as_str),
+            Some("ready")
+        );
+        assert_eq!(
+            loaded
+                .get("sample")
+                .and_then(|sample| sample.get("id"))
+                .and_then(JsonValue::as_str),
+            Some("multi-dataset-data-set-2")
+        );
+        assert_eq!(
+            loaded
+                .get("sample")
+                .and_then(|sample| sample.get("source_data_set_index"))
+                .and_then(JsonValue::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            loaded
+                .get("sample")
+                .and_then(|sample| sample.get("acquisition"))
+                .and_then(|acquisition| acquisition.get("file_name"))
+                .and_then(JsonValue::as_str),
+            Some("second.fcs")
+        );
+
+        let saved_bundle = session.save_workspace_bundle(bundle_path.to_string_lossy().as_ref());
+        assert_eq!(
+            saved_bundle.get("status").and_then(JsonValue::as_str),
+            Some("ready")
+        );
+        let bundle_manifest =
+            fs::read_to_string(bundle_path.join("workspace.parallax.json")).expect("manifest");
+        assert!(bundle_manifest.contains("\"source_data_set_index\":1"));
+
+        fs::remove_file(&sample_path).expect("remove original chained source");
+        let mut bundle_reopened = DesktopSession::new().expect("session");
+        let loaded_bundle =
+            bundle_reopened.load_workspace_bundle(bundle_path.to_string_lossy().as_ref());
+        assert_eq!(
+            loaded_bundle.get("status").and_then(JsonValue::as_str),
+            Some("ready")
+        );
+        assert_eq!(
+            loaded_bundle
+                .get("sample")
+                .and_then(|sample| sample.get("id"))
+                .and_then(JsonValue::as_str),
+            Some("multi-dataset-data-set-2")
+        );
+        assert_eq!(
+            loaded_bundle
+                .get("sample")
+                .and_then(|sample| sample.get("source_data_set_index"))
+                .and_then(JsonValue::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            loaded_bundle
+                .get("sample")
+                .and_then(|sample| sample.get("acquisition"))
+                .and_then(|acquisition| acquisition.get("file_name"))
+                .and_then(JsonValue::as_str),
+            Some("second.fcs")
+        );
+
+        let _ = fs::remove_dir_all(bundle_path);
+        let _ = fs::remove_file(sample_path);
+        let _ = fs::remove_file(workspace_path);
     }
 
     #[test]
@@ -10001,6 +10271,30 @@ mod tests {
         bytes.extend_from_slice(&text);
         bytes.extend_from_slice(&data_bytes);
         bytes
+    }
+
+    fn build_chained_test_fcs() -> Vec<u8> {
+        let mut second_offset = 0usize;
+        loop {
+            let first_next = second_offset.to_string();
+            let first = build_test_fcs_with_extra_metadata(
+                vec!["FSC-A"],
+                vec![vec![1.0]],
+                vec![("$FIL", "first.fcs"), ("$NEXTDATA", first_next.as_str())],
+            );
+            let second = build_test_fcs_with_extra_metadata(
+                vec!["FSC-A"],
+                vec![vec![2.0]],
+                vec![("$FIL", "second.fcs")],
+            );
+            let actual_second_offset = first.len();
+            if actual_second_offset == second_offset {
+                let mut bytes = first;
+                bytes.extend_from_slice(&second);
+                return bytes;
+            }
+            second_offset = actual_second_offset;
+        }
     }
 
     fn build_text_segment(delimiter: char, metadata: &[(String, String)]) -> Vec<u8> {
