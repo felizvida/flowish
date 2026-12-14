@@ -3,6 +3,7 @@ use std::error::Error;
 use std::fmt::{self, Display, Formatter};
 
 use crate::gating::{SampleError, SampleFrame};
+use crate::json::JsonValue;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompensationMatrix {
@@ -151,6 +152,152 @@ fn require_positive_finite(value: f64, label: &str) -> Result<(), AnalysisError>
     Ok(())
 }
 
+impl ChannelTransform {
+    /// Map a transformed (display/gate-space) value back to the linear scale.
+    ///
+    /// Every supported transform is strictly increasing, so the inverse is
+    /// unique. Linear, signed-log10 and asinh have closed forms; the
+    /// biexponential and logicle presets are inverted by bisection.
+    pub fn inverse(&self, transformed: f64) -> Result<f64, AnalysisError> {
+        if !transformed.is_finite() {
+            return Err(AnalysisError::InvalidTransform(
+                "inverse transform input must be finite".to_string(),
+            ));
+        }
+
+        let value = match self {
+            Self::Linear => transformed,
+            Self::SignedLog10 => transformed.signum() * (10f64.powf(transformed.abs()) - 1.0),
+            Self::Asinh { cofactor } => {
+                require_positive_finite(*cofactor, "asinh cofactor")?;
+                cofactor * transformed.sinh()
+            }
+            Self::Biexponential { .. } | Self::Logicle { .. } => {
+                self.inverse_by_bisection(transformed)?
+            }
+        };
+
+        if value.is_finite() {
+            Ok(value)
+        } else {
+            Err(AnalysisError::InvalidTransform(
+                "inverse transform produced a non-finite result".to_string(),
+            ))
+        }
+    }
+
+    fn inverse_by_bisection(&self, target: f64) -> Result<f64, AnalysisError> {
+        if target == 0.0 {
+            return Ok(0.0);
+        }
+        let direction = target.signum();
+        let mut low = 0.0f64;
+        let mut high = direction;
+        // Expand until the bracket contains the target.
+        loop {
+            let reached = self.apply(high)?;
+            if (direction > 0.0 && reached >= target) || (direction < 0.0 && reached <= target) {
+                break;
+            }
+            low = high;
+            high *= 2.0;
+            if !high.is_finite() || high.abs() > 1e300 {
+                return Err(AnalysisError::InvalidTransform(
+                    "inverse transform target is out of range".to_string(),
+                ));
+            }
+        }
+        for _ in 0..200 {
+            let middle = 0.5 * (low + high);
+            if middle == low || middle == high {
+                break;
+            }
+            let reached = self.apply(middle)?;
+            if (direction > 0.0 && reached < target) || (direction < 0.0 && reached > target) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        Ok(0.5 * (low + high))
+    }
+
+    /// Re-express a value from one transformed space in another.
+    pub fn map_between(
+        from: &ChannelTransform,
+        to: &ChannelTransform,
+        value: f64,
+    ) -> Result<f64, AnalysisError> {
+        if from == to {
+            return Ok(value);
+        }
+        to.apply(from.inverse(value)?)
+    }
+
+    pub fn to_json_value(&self) -> JsonValue {
+        match self {
+            Self::Linear => JsonValue::object([("kind", JsonValue::String("linear".to_string()))]),
+            Self::SignedLog10 => {
+                JsonValue::object([("kind", JsonValue::String("signed_log10".to_string()))])
+            }
+            Self::Asinh { cofactor } => JsonValue::object([
+                ("kind", JsonValue::String("asinh".to_string())),
+                ("cofactor", JsonValue::Number(*cofactor)),
+            ]),
+            Self::Biexponential {
+                width_basis,
+                positive_decades,
+                negative_decades,
+            } => JsonValue::object([
+                ("kind", JsonValue::String("biexponential".to_string())),
+                ("width_basis", JsonValue::Number(*width_basis)),
+                ("positive_decades", JsonValue::Number(*positive_decades)),
+                ("negative_decades", JsonValue::Number(*negative_decades)),
+            ]),
+            Self::Logicle {
+                decades,
+                linear_width,
+            } => JsonValue::object([
+                ("kind", JsonValue::String("logicle".to_string())),
+                ("decades", JsonValue::Number(*decades)),
+                ("linear_width", JsonValue::Number(*linear_width)),
+            ]),
+        }
+    }
+
+    /// Parse the JSON form produced by [`ChannelTransform::to_json_value`].
+    /// Missing preset parameters fall back to the desktop defaults.
+    pub fn from_json_value(value: &JsonValue) -> Result<Self, String> {
+        let kind = value
+            .get("kind")
+            .and_then(JsonValue::as_str)
+            .ok_or_else(|| "missing field 'kind'".to_string())?;
+        let number = |field: &str, default: f64| {
+            value
+                .get(field)
+                .and_then(JsonValue::as_f64)
+                .unwrap_or(default)
+        };
+        match kind {
+            "linear" => Ok(Self::Linear),
+            "signed_log10" => Ok(Self::SignedLog10),
+            "asinh" => Ok(Self::Asinh {
+                cofactor: number("cofactor", 150.0),
+            }),
+            "biexponential" => Ok(Self::Biexponential {
+                width_basis: number("width_basis", 120.0),
+                positive_decades: number("positive_decades", 4.5),
+                negative_decades: number("negative_decades", 1.0),
+            }),
+            "logicle" => Ok(Self::Logicle {
+                decades: number("decades", 4.5),
+                linear_width: number("linear_width", 12.0),
+            }),
+            other => Err(format!("unknown transform kind '{other}'")),
+        }
+    }
+}
+
 impl SampleAnalysisProfile {
     pub fn transform_for(&self, channel: &str) -> ChannelTransform {
         self.transforms
@@ -238,12 +385,17 @@ fn apply_compensation_in_place(
         .collect::<Result<Vec<_>, _>>()?;
     let inverse = invert_matrix(matrix.dimension, &matrix.values)?;
 
+    // FCS $SPILLOVER / $SPILL matrices are row-major with row i describing how
+    // much of detector i's signal appears in each other detector. Observed
+    // events are therefore `observed = true · S` (row vector times matrix), and
+    // compensation is `true = observed · S⁻¹`, matching flowCore
+    // (`exprs %*% solve(spill)`) and FlowKit.
     for row in events {
         let observed = channel_indices
             .iter()
             .map(|index| row[*index])
             .collect::<Vec<_>>();
-        let corrected = multiply_matrix_vector(&inverse, matrix.dimension, &observed);
+        let corrected = multiply_row_vector_matrix(&observed, &inverse, matrix.dimension);
         for (position, channel_index) in channel_indices.iter().enumerate() {
             row[*channel_index] = corrected[position];
         }
@@ -315,11 +467,11 @@ fn invert_matrix(dimension: usize, values: &[f64]) -> Result<Vec<f64>, AnalysisE
     Ok(inverse)
 }
 
-fn multiply_matrix_vector(matrix: &[f64], dimension: usize, vector: &[f64]) -> Vec<f64> {
+fn multiply_row_vector_matrix(vector: &[f64], matrix: &[f64], dimension: usize) -> Vec<f64> {
     (0..dimension)
-        .map(|row| {
+        .map(|column| {
             (0..dimension)
-                .map(|column| matrix[row * dimension + column] * vector[column])
+                .map(|row| vector[row] * matrix[row * dimension + column])
                 .sum()
         })
         .collect()
@@ -360,9 +512,47 @@ mod tests {
         let processed = apply_sample_analysis(&sample(), Some(&matrix), &profile)
             .expect("compensation succeeds");
 
-        assert!((processed.events()[0][0] - 96.0).abs() < 1e-9);
-        assert!((processed.events()[0][1] - 70.0).abs() < 1e-9);
-        assert!((processed.events()[1][0] - 192.0).abs() < 1e-9);
+        // FL1 spills 20% into FL2: FL1 is untouched and FL2 loses 0.2 × FL1.
+        assert!((processed.events()[0][0] - 110.0).abs() < 1e-9);
+        assert!((processed.events()[0][1] - 48.0).abs() < 1e-9);
+        assert!((processed.events()[1][0] - 220.0).abs() < 1e-9);
+        assert!((processed.events()[1][1] - 96.0).abs() < 1e-9);
+        assert_eq!(processed.events()[0][2], 10.0);
+    }
+
+    #[test]
+    fn compensation_recovers_true_signal_from_asymmetric_spillover() {
+        // observed = true · S for true = [1000, 200, 50] and [10, 800, 400];
+        // compensating must recover the true values (flowCore convention).
+        let raw = SampleFrame::new(
+            "sample-b",
+            vec!["A".to_string(), "B".to_string(), "C".to_string()],
+            vec![vec![1004.0, 354.0, 160.0], vec![26.0, 833.5, 640.5]],
+        )
+        .expect("valid sample");
+        let matrix = CompensationMatrix {
+            source_key: "$SPILLOVER".to_string(),
+            dimension: 3,
+            parameter_names: vec!["A".to_string(), "B".to_string(), "C".to_string()],
+            values: vec![1.0, 0.15, 0.05, 0.02, 1.0, 0.30, 0.0, 0.08, 1.0],
+        };
+        let profile = SampleAnalysisProfile {
+            compensation_enabled: true,
+            transforms: BTreeMap::new(),
+        };
+
+        let processed =
+            apply_sample_analysis(&raw, Some(&matrix), &profile).expect("compensation succeeds");
+
+        let expected = [[1000.0, 200.0, 50.0], [10.0, 800.0, 400.0]];
+        for (row, expected_row) in processed.events().iter().zip(expected.iter()) {
+            for (actual, expected) in row.iter().zip(expected_row.iter()) {
+                assert!(
+                    (actual - expected).abs() < 1e-9,
+                    "expected {expected}, got {actual}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -381,6 +571,69 @@ mod tests {
         assert!((processed.events()[0][0] - (111.0f64).log10()).abs() < 1e-9);
         assert!((processed.events()[0][1] - (14.0f64).asinh()).abs() < 1e-9);
         assert_eq!(processed.events()[0][2], 10.0);
+    }
+
+    #[test]
+    fn inverse_transforms_round_trip_for_every_preset() {
+        let transforms = [
+            ChannelTransform::Linear,
+            ChannelTransform::SignedLog10,
+            ChannelTransform::Asinh { cofactor: 150.0 },
+            ChannelTransform::Biexponential {
+                width_basis: 120.0,
+                positive_decades: 4.5,
+                negative_decades: 1.0,
+            },
+            ChannelTransform::Logicle {
+                decades: 4.5,
+                linear_width: 12.0,
+            },
+        ];
+        for transform in &transforms {
+            for value in [-5000.0, -12.5, -0.25, 0.0, 0.25, 7.0, 1234.5, 262_143.0] {
+                let forward = transform.apply(value).expect("forward");
+                let back = transform.inverse(forward).expect("inverse");
+                assert!(
+                    (back - value).abs() <= 1e-9 * value.abs().max(1.0),
+                    "{transform:?}: {value} -> {forward} -> {back}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn map_between_re_expresses_values_across_spaces() {
+        let log = ChannelTransform::SignedLog10;
+        let asinh = ChannelTransform::Asinh { cofactor: 5.0 };
+        let in_log = log.apply(999.0).expect("forward");
+        let in_asinh = ChannelTransform::map_between(&log, &asinh, in_log).expect("map");
+        assert!((in_asinh - (999.0f64 / 5.0).asinh()).abs() < 1e-9);
+        assert_eq!(
+            ChannelTransform::map_between(&log, &log, 1.234).expect("identity"),
+            1.234
+        );
+    }
+
+    #[test]
+    fn transform_json_round_trips() {
+        for transform in [
+            ChannelTransform::Linear,
+            ChannelTransform::SignedLog10,
+            ChannelTransform::Asinh { cofactor: 70.0 },
+            ChannelTransform::Biexponential {
+                width_basis: 100.0,
+                positive_decades: 4.0,
+                negative_decades: 0.5,
+            },
+            ChannelTransform::Logicle {
+                decades: 4.0,
+                linear_width: 10.0,
+            },
+        ] {
+            let parsed =
+                ChannelTransform::from_json_value(&transform.to_json_value()).expect("parse");
+            assert_eq!(parsed, transform);
+        }
     }
 
     #[test]

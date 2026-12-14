@@ -98,10 +98,13 @@ Available controls today:
 - `Manual Compensation Override` for pasted FCS spillover strings in the form `dimension,channel...,matrix values...`
 - `Clear Override` to return to the parsed FCS compensation matrix
 - per-channel transforms for `Linear`, `Signed Log10`, `Asinh (150)`, `Biexponential`, and `Logicle`
+- channels recorded with log amplifiers (older analog instruments such as FACSCalibur, where the file's `$PnE` keyword marks the channel as log) open on `Signed Log10`, as in CellQuest and FlowJo; all other channels open on `Linear`. You can change either at any time
 
 How they behave:
 
 - compensation and transforms are replayed in Rust before every gate replay and plot refresh
+- transforms are display and gating spaces, not a change to the data: each gate remembers the transform its axes had when it was drawn, so changing a channel's transform later redraws existing gates in the new space without changing which events they select
+- editing a gate after changing a transform re-binds that gate to the current transform
 - manual overrides are stored as explicit analysis actions and are saved with the workspace
 - compensation QC reports whether the active matrix came from parsed FCS metadata or a manual override
 - the current settings are persisted in saved workspaces
@@ -199,7 +202,7 @@ What you can inspect today:
 
 How it behaves:
 
-- stats are computed in Rust from the same processed sample used for gating and plotting
+- stats are computed in Rust on compensated, untransformed (linear) values, using the populations selected by the gates; transforms only affect plotting and gate geometry
 - the left-rail stats panel follows the currently selected population
 - stats update immediately when gates, transforms, or compensation settings change
 - `Export Stats CSV` writes the active sample's full population stats table to disk
@@ -219,7 +222,7 @@ What you can configure today:
 How it behaves:
 
 - the active derived metric is stored in the Rust session and saved with the workspace
-- metric evaluation uses the same processed sample state as gating, transforms, compensation, and stats
+- metric evaluation uses the same compensated linear values as the stats panel, so thresholds such as `Positive Fraction` are entered on the instrument scale
 - the selected population comparison shows the per-sample metric value and delta versus the active sample
 - the cohort summary shows the cohort-level mean of that metric and delta versus the active cohort
 - if a sample is missing the selected population, configured channel, or configured stain-index background population, Parallax reports that explicitly instead of fabricating a value

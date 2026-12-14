@@ -294,6 +294,8 @@ mod tests {
             x_max: 35.0,
             y_min: 0.0,
             y_max: 35.0,
+            x_transform: None,
+            y_transform: None,
         });
         log.append(Command::PolygonGate {
             sample_id: "sample-a".to_string(),
@@ -307,6 +309,8 @@ mod tests {
                 Point2D { x: 6.0, y: 10.0 },
                 Point2D { x: 0.0, y: 10.0 },
             ],
+            x_transform: None,
+            y_transform: None,
         });
 
         log.replay(&environment).expect("replay succeeds")

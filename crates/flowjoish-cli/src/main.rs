@@ -160,6 +160,73 @@ fn fcs_report_json(path: &str, parsed: &FcsFile) -> JsonValue {
             compensation_json(parsed.compensation.as_ref()),
         ),
         ("acquisition", acquisition_json(&parsed.acquisition)),
+        ("event_digest", event_digest_json(parsed)),
+    ])
+}
+
+const EVENT_DIGEST_PREVIEW_ROWS: usize = 5;
+
+/// Compact summary of decoded event values so external harnesses (the real
+/// world corpus suite) can cross-check the parser's numbers, not just headers.
+fn event_digest_json(parsed: &FcsFile) -> JsonValue {
+    let parameter_count = parsed.channels.len();
+    let mut sums = vec![0.0f64; parameter_count];
+    let mut minimums = vec![f64::INFINITY; parameter_count];
+    let mut maximums = vec![f64::NEG_INFINITY; parameter_count];
+    for row in &parsed.events {
+        for (position, value) in row.iter().enumerate().take(parameter_count) {
+            sums[position] += value;
+            minimums[position] = minimums[position].min(*value);
+            maximums[position] = maximums[position].max(*value);
+        }
+    }
+    let event_count = parsed.events.len();
+    let numbers = |values: Vec<f64>| {
+        JsonValue::Array(
+            values
+                .into_iter()
+                .map(|value| {
+                    if value.is_finite() {
+                        JsonValue::Number(value)
+                    } else {
+                        JsonValue::Null
+                    }
+                })
+                .collect(),
+        )
+    };
+    let means = if event_count == 0 {
+        vec![f64::NAN; parameter_count]
+    } else {
+        sums.iter().map(|sum| sum / event_count as f64).collect()
+    };
+
+    JsonValue::object([
+        (
+            "log_amplified_channels",
+            JsonValue::Array(
+                parsed
+                    .channels
+                    .iter()
+                    .filter(|channel| channel.uses_log_amplification(parsed.data_type))
+                    .map(|channel| JsonValue::Number(channel.index as f64))
+                    .collect(),
+            ),
+        ),
+        (
+            "preview_events",
+            JsonValue::Array(
+                parsed
+                    .events
+                    .iter()
+                    .take(EVENT_DIGEST_PREVIEW_ROWS)
+                    .map(|row| numbers(row.clone()))
+                    .collect(),
+            ),
+        ),
+        ("channel_means", numbers(means)),
+        ("channel_minimums", numbers(minimums)),
+        ("channel_maximums", numbers(maximums)),
     ])
 }
 
@@ -396,6 +463,8 @@ fn demo_replay() -> Result<(), String> {
         x_max: 35.0,
         y_min: 0.0,
         y_max: 35.0,
+        x_transform: None,
+        y_transform: None,
     });
     log.append(Command::PolygonGate {
         sample_id: "demo-sample".to_string(),
@@ -409,6 +478,8 @@ fn demo_replay() -> Result<(), String> {
             Point2D { x: 6.0, y: 10.0 },
             Point2D { x: 0.0, y: 10.0 },
         ],
+        x_transform: None,
+        y_transform: None,
     });
 
     let state = log

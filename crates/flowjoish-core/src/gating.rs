@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
 
+use crate::analysis::ChannelTransform;
 use crate::bitmask::BitMask;
 use crate::hash::StableHasher;
 
@@ -300,6 +301,7 @@ impl SampleFrame {
 pub enum GatingError {
     UnknownChannel(String),
     InvalidGeometry(String),
+    InvalidTransform(String),
     ParentPopulationLengthMismatch { expected: usize, found: usize },
 }
 
@@ -308,6 +310,7 @@ impl Display for GatingError {
         match self {
             Self::UnknownChannel(name) => write!(f, "unknown channel '{name}'"),
             Self::InvalidGeometry(message) => f.write_str(message),
+            Self::InvalidTransform(message) => f.write_str(message),
             Self::ParentPopulationLengthMismatch { expected, found } => write!(
                 f,
                 "parent population length mismatch: expected {}, found {}",
@@ -319,10 +322,30 @@ impl Display for GatingError {
 
 impl Error for GatingError {}
 
+/// Evaluate a gate on the sample's stored values (no transform).
 pub fn apply_gate(
     sample: &SampleFrame,
     gate: &GateDefinition,
     parent_population: Option<&BitMask>,
+) -> Result<Population, GatingError> {
+    apply_gate_with_transforms(
+        sample,
+        gate,
+        parent_population,
+        &ChannelTransform::Linear,
+        &ChannelTransform::Linear,
+    )
+}
+
+/// Evaluate a gate whose coordinates live in a transformed space: each event's
+/// x (and y) value is passed through `x_transform` (`y_transform`) before the
+/// containment test. Range gates use only `x_transform`.
+pub fn apply_gate_with_transforms(
+    sample: &SampleFrame,
+    gate: &GateDefinition,
+    parent_population: Option<&BitMask>,
+    x_transform: &ChannelTransform,
+    y_transform: &ChannelTransform,
 ) -> Result<Population, GatingError> {
     if let Some(parent) = parent_population
         && parent.len() != sample.event_count()
@@ -340,6 +363,7 @@ pub fn apply_gate(
                 .get(&gate.x_channel)
                 .copied()
                 .ok_or_else(|| GatingError::UnknownChannel(gate.x_channel.clone()))?;
+            let x_values = transformed_column(sample, x_index, x_transform)?;
             BitMask::from_predicate(sample.event_count(), |event_index| {
                 if let Some(parent) = parent_population
                     && !parent.contains(event_index)
@@ -347,11 +371,13 @@ pub fn apply_gate(
                     return false;
                 }
 
-                shape.contains(sample.events[event_index][x_index])
+                shape.contains(x_values[event_index])
             })
         }
         GateShape::Rectangle(_) | GateShape::Polygon(_) => {
             let (x_index, y_index) = sample.axis_pair(&gate.x_channel, &gate.y_channel)?;
+            let x_values = transformed_column(sample, x_index, x_transform)?;
+            let y_values = transformed_column(sample, y_index, y_transform)?;
             BitMask::from_predicate(sample.event_count(), |event_index| {
                 if let Some(parent) = parent_population
                     && !parent.contains(event_index)
@@ -359,10 +385,9 @@ pub fn apply_gate(
                     return false;
                 }
 
-                let row = &sample.events[event_index];
                 let point = Point2D {
-                    x: row[x_index],
-                    y: row[y_index],
+                    x: x_values[event_index],
+                    y: y_values[event_index],
                 };
                 gate.shape.contains(point)
             })
@@ -377,6 +402,26 @@ pub fn apply_gate(
         mask,
         node_hash: 0,
     })
+}
+
+fn transformed_column(
+    sample: &SampleFrame,
+    index: usize,
+    transform: &ChannelTransform,
+) -> Result<Vec<f64>, GatingError> {
+    sample
+        .events
+        .iter()
+        .map(|row| {
+            let value = row[index];
+            match transform {
+                ChannelTransform::Linear => Ok(value),
+                _ => transform
+                    .apply(value)
+                    .map_err(|error| GatingError::InvalidTransform(error.to_string())),
+            }
+        })
+        .collect()
 }
 
 fn point_on_segment(point: Point2D, start: Point2D, end: Point2D) -> bool {

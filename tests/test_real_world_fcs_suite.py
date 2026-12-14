@@ -171,5 +171,106 @@ class FallbackPredicateTests(unittest.TestCase):
         self.assertFalse(real_world_fcs_suite.should_fallback_to_cargo(current_binary))
 
 
+def build_integer_fcs(
+    channels: list[tuple[str, int, str]], rows: list[list[int]]
+) -> bytes:
+    """Tiny 16-bit little-endian integer FCS 3.1 file. channels = (name, range, $PnE)."""
+    data = b"".join(
+        value.to_bytes(2, "little") for row in rows for value in row
+    )
+    metadata = [
+        ("$TOT", str(len(rows))),
+        ("$PAR", str(len(channels))),
+        ("$DATATYPE", "I"),
+        ("$BYTEORD", "1,2,3,4"),
+        ("$MODE", "L"),
+        ("$NEXTDATA", "0"),
+    ]
+    for index, (name, channel_range, amplification) in enumerate(channels, start=1):
+        metadata += [
+            (f"$P{index}N", name),
+            (f"$P{index}B", "16"),
+            (f"$P{index}R", str(channel_range)),
+            (f"$P{index}E", amplification),
+        ]
+    text = ("/" + "".join(f"{key}/{value}/" for key, value in metadata)).encode("ascii")
+    text_start = 58
+    text_end = text_start + len(text) - 1
+    data_start = text_end + 1
+    data_end = data_start + len(data) - 1
+    header = b"FCS3.1    " + b"".join(
+        str(value).rjust(8).encode("ascii")
+        for value in (text_start, text_end, data_start, data_end, 0, 0)
+    )
+    return header + text + data
+
+
+class ReferenceDecoderTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp_dir.name) / "log.fcs"
+        self.path.write_bytes(
+            build_integer_fcs(
+                [("FSC-H", 1024, "0,0"), ("FL1-H", 1024, "4,0"), ("FL2-H", 1024, "2,2")],
+                [[100, 0, 512], [200, 256, 1023]],
+            )
+        )
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    def test_decodes_log_amplified_integer_channels(self) -> None:
+        decoded = real_world_fcs_suite.fcs_reference_decoder.decode_first_data_set(self.path)
+
+        self.assertEqual(decoded.data_type, "I")
+        self.assertEqual(decoded.log_channels, [1, 2])
+        self.assertEqual(decoded.events[0][0], 100.0)
+        self.assertAlmostEqual(decoded.events[0][1], 1.0)
+        self.assertAlmostEqual(decoded.events[0][2], 20.0)
+        self.assertAlmostEqual(decoded.events[1][1], 10.0)
+        self.assertAlmostEqual(decoded.events[1][2], 199.10257218317003)
+
+    def test_value_check_accepts_matching_digest(self) -> None:
+        decoded = real_world_fcs_suite.fcs_reference_decoder.decode_first_data_set(self.path)
+        actual = {
+            "event_digest": {
+                "log_amplified_channels": [2, 3],
+                "preview_events": decoded.events,
+                "channel_means": real_world_fcs_suite.fcs_reference_decoder.channel_means(
+                    decoded.events
+                ),
+            }
+        }
+
+        mismatches, note = real_world_fcs_suite.compare_event_values(actual, self.path)
+
+        self.assertEqual(note, "checked")
+        self.assertEqual(mismatches, [])
+
+    def test_value_check_flags_raw_channel_numbers(self) -> None:
+        # What the parser used to emit: log channels left as channel numbers.
+        actual = {
+            "event_digest": {
+                "log_amplified_channels": [],
+                "preview_events": [[100.0, 0.0, 512.0], [200.0, 256.0, 1023.0]],
+                "channel_means": [150.0, 128.0, 767.5],
+            }
+        }
+
+        mismatches, note = real_world_fcs_suite.compare_event_values(actual, self.path)
+
+        self.assertEqual(note, "checked")
+        self.assertTrue(any("log_amplified_channels" in m for m in mismatches))
+        self.assertTrue(any("preview_events[0][FL1-H]" in m for m in mismatches))
+        self.assertTrue(any("channel_means[FL2-H]" in m for m in mismatches))
+        self.assertFalse(any("[FSC-H]" in m for m in mismatches))
+
+    def test_value_check_reports_missing_digest(self) -> None:
+        mismatches, note = real_world_fcs_suite.compare_event_values({}, self.path)
+
+        self.assertEqual(note, "checked")
+        self.assertEqual(mismatches, ["event_digest missing from inspect-fcs-json output"])
+
+
 if __name__ == "__main__":
     unittest.main()

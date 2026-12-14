@@ -246,12 +246,14 @@ QSGNode *ScatterPlotItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData 
     }
     for (const GateOverlay &overlay : gateOverlayBuffer_) {
         if (overlay.populationId != selectedPopulationKey_) {
-            root->appendChildNode(buildPolylineNode(overlay.vertices, QColor("#6f8b8f"), bounds, plotArea));
+            const QVector<QPointF> &path = overlay.outline.isEmpty() ? overlay.vertices : overlay.outline;
+            root->appendChildNode(buildPolylineNode(path, QColor("#6f8b8f"), bounds, plotArea));
         }
     }
     for (const GateOverlay &overlay : gateOverlayBuffer_) {
         if (overlay.populationId == selectedPopulationKey_) {
-            root->appendChildNode(buildPolylineNode(overlay.vertices, QColor("#ef8354"), bounds, plotArea));
+            const QVector<QPointF> &path = overlay.outline.isEmpty() ? overlay.vertices : overlay.outline;
+            root->appendChildNode(buildPolylineNode(path, QColor("#ef8354"), bounds, plotArea));
         }
     }
     if (const GateOverlay *editableOverlay = selectedRectangleOverlay()) {
@@ -546,18 +548,25 @@ QVector<ScatterPlotItem::GateOverlay> ScatterPlotItem::toGateOverlays(const QVar
     overlays.reserve(values.size());
     for (const QVariant &value : values) {
         const QVariantMap overlayMap = value.toMap();
-        const QVariantList vertexValues = overlayMap.value("vertices").toList();
-        QVector<QPointF> vertices;
-        vertices.reserve(vertexValues.size());
-        for (const QVariant &vertexValue : vertexValues) {
-            const QVariantMap vertexMap = vertexValue.toMap();
-            bool okX = false;
-            bool okY = false;
-            const double x = vertexMap.value("x").toDouble(&okX);
-            const double y = vertexMap.value("y").toDouble(&okY);
-            if (okX && okY && std::isfinite(x) && std::isfinite(y)) {
-                vertices.push_back(QPointF(x, y));
+        const auto toPoints = [](const QVariantList &pointValues) {
+            QVector<QPointF> points;
+            points.reserve(pointValues.size());
+            for (const QVariant &pointValue : pointValues) {
+                const QVariantMap pointMap = pointValue.toMap();
+                bool okX = false;
+                bool okY = false;
+                const double x = pointMap.value("x").toDouble(&okX);
+                const double y = pointMap.value("y").toDouble(&okY);
+                if (okX && okY && std::isfinite(x) && std::isfinite(y)) {
+                    points.push_back(QPointF(x, y));
+                }
             }
+            return points;
+        };
+        const QVector<QPointF> vertices = toPoints(overlayMap.value("vertices").toList());
+        QVector<QPointF> outline = toPoints(overlayMap.value("outline").toList());
+        if (outline.size() < 2) {
+            outline.clear();
         }
 
         if (vertices.size() >= 2) {
@@ -569,6 +578,7 @@ QVector<ScatterPlotItem::GateOverlay> ScatterPlotItem::toGateOverlays(const QVar
                 kind,
                 overlayMap.value("population_id").toString(),
                 vertices,
+                outline,
             });
         }
     }
@@ -1012,43 +1022,64 @@ bool ScatterPlotItem::polygonVerticesChanged(
     return false;
 }
 
-QSGGeometryNode *ScatterPlotItem::buildSeriesNode(
+namespace {
+
+// Each point is two triangles (6 vertices). The scene-graph batch renderer can
+// merge geometry nodes into batches addressed with 16-bit indices, and a series
+// node with more than 65535 vertices then renders stray triangles that connect
+// unrelated points (seen as long streaks with ~20,000-event samples). Keeping
+// every geometry node below that limit avoids the overflow.
+constexpr int kVerticesPerPoint = 6;
+constexpr int kMaxPointsPerSeriesNode = 65532 / kVerticesPerPoint;
+
+}  // namespace
+
+QSGNode *ScatterPlotItem::buildSeriesNode(
     const QVector<QPointF> &points,
     const QColor &color,
     qreal pointSize,
     const QRectF &bounds,
     const QRectF &plotArea) const {
-    auto *geometry = new QSGGeometry(QSGGeometry::defaultAttributes_Point2D(), points.size() * 6);
-    geometry->setDrawingMode(QSGGeometry::DrawTriangles);
-    auto *vertices = geometry->vertexDataAsPoint2D();
-
+    auto *group = new QSGNode();
     const qreal half = pointSize * 0.5;
+    const int pointCount = static_cast<int>(points.size());
 
-    int offset = 0;
-    for (const QPointF &point : points) {
-        const QPointF mapped = mapDataToPlot(point, bounds, plotArea);
-        const float left = static_cast<float>(mapped.x() - half);
-        const float right = static_cast<float>(mapped.x() + half);
-        const float top = static_cast<float>(mapped.y() - half);
-        const float bottom = static_cast<float>(mapped.y() + half);
+    for (int start = 0; start < pointCount; start += kMaxPointsPerSeriesNode) {
+        const int chunkCount = qMin(kMaxPointsPerSeriesNode, pointCount - start);
+        auto *geometry = new QSGGeometry(
+            QSGGeometry::defaultAttributes_Point2D(),
+            chunkCount * kVerticesPerPoint);
+        geometry->setDrawingMode(QSGGeometry::DrawTriangles);
+        auto *vertices = geometry->vertexDataAsPoint2D();
 
-        vertices[offset++].set(left, top);
-        vertices[offset++].set(right, top);
-        vertices[offset++].set(left, bottom);
-        vertices[offset++].set(left, bottom);
-        vertices[offset++].set(right, top);
-        vertices[offset++].set(right, bottom);
+        int offset = 0;
+        for (int index = start; index < start + chunkCount; ++index) {
+            const QPointF mapped = mapDataToPlot(points.at(index), bounds, plotArea);
+            const float left = static_cast<float>(mapped.x() - half);
+            const float right = static_cast<float>(mapped.x() + half);
+            const float top = static_cast<float>(mapped.y() - half);
+            const float bottom = static_cast<float>(mapped.y() + half);
+
+            vertices[offset++].set(left, top);
+            vertices[offset++].set(right, top);
+            vertices[offset++].set(left, bottom);
+            vertices[offset++].set(left, bottom);
+            vertices[offset++].set(right, top);
+            vertices[offset++].set(right, bottom);
+        }
+
+        auto *material = new QSGFlatColorMaterial();
+        material->setColor(color);
+
+        auto *node = new QSGGeometryNode();
+        node->setGeometry(geometry);
+        node->setMaterial(material);
+        node->setFlag(QSGNode::OwnsGeometry, true);
+        node->setFlag(QSGNode::OwnsMaterial, true);
+        group->appendChildNode(node);
     }
 
-    auto *material = new QSGFlatColorMaterial();
-    material->setColor(color);
-
-    auto *node = new QSGGeometryNode();
-    node->setGeometry(geometry);
-    node->setMaterial(material);
-    node->setFlag(QSGNode::OwnsGeometry, true);
-    node->setFlag(QSGNode::OwnsMaterial, true);
-    return node;
+    return group;
 }
 
 QSGGeometryNode *ScatterPlotItem::buildDensityNode(

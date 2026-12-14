@@ -173,6 +173,8 @@ fn demo_execution_summary() -> Result<(String, String), String> {
         x_max: 35.0,
         y_min: 0.0,
         y_max: 35.0,
+        x_transform: None,
+        y_transform: None,
     });
     log.append(Command::PolygonGate {
         sample_id: "backend-demo".to_string(),
@@ -186,6 +188,8 @@ fn demo_execution_summary() -> Result<(String, String), String> {
             Point2D { x: 6.0, y: 10.0 },
             Point2D { x: 0.0, y: 10.0 },
         ],
+        x_transform: None,
+        y_transform: None,
     });
 
     let state = log

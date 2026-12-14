@@ -84,6 +84,9 @@ private:
         QString kind;
         QString populationId;
         QVector<QPointF> vertices;
+        // Densified boundary when the gate is bound to a different transform
+        // than the current display; empty when `vertices` already trace it.
+        QVector<QPointF> outline;
     };
 
     enum class RectangleEditHandle {
@@ -173,7 +176,7 @@ private:
     bool beginPolygonEdit(const QPointF &plotPosition);
     QVector<QPointF> editedPolygonVertices(const QPointF &plotPosition) const;
     bool polygonVerticesChanged(const QVector<QPointF> &left, const QVector<QPointF> &right) const;
-    QSGGeometryNode *buildSeriesNode(
+    QSGNode *buildSeriesNode(
         const QVector<QPointF> &points,
         const QColor &color,
         qreal pointSize,

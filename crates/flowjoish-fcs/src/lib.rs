@@ -202,7 +202,7 @@ fn parse_data_set_at(bytes: &[u8], data_set_offset: usize) -> Result<FcsFile, Fc
         &data_length_expectation,
     )?;
     let data_segment = slice_inclusive(bytes, "DATA", data_start, data_end)?;
-    let events = decode_events(
+    let mut events = decode_events(
         data_segment,
         &channels,
         event_count,
@@ -210,6 +210,7 @@ fn parse_data_set_at(bytes: &[u8], data_set_offset: usize) -> Result<FcsFile, Fc
         data_type,
         byte_order,
     )?;
+    apply_log_amplification(&mut events, &channels, data_type)?;
 
     Ok(FcsFile {
         data_set_offset,
@@ -755,6 +756,71 @@ fn optional_amplification(
         decades,
         zero_offset,
     }))
+}
+
+impl FcsChannel {
+    /// Whether stored values for this channel are log-amplified channel
+    /// numbers that the parser converts to linear scale values.
+    ///
+    /// Per FCS 3.1, `$PnE` with `f1 > 0` applies to integer data only; for
+    /// floating-point data the values are already on a linear scale and a
+    /// non-zero `$PnE` is ignored (as flowCore and FlowKit do).
+    pub fn uses_log_amplification(&self, data_type: char) -> bool {
+        matches!(data_type, 'I' | 'i')
+            && self
+                .amplification
+                .is_some_and(|amplification| amplification.decades > 0.0)
+    }
+}
+
+/// Convert log-amplified integer channel numbers to linear scale values:
+/// `value = 10^(f1 · channel / $PnR) · f2`, with `f2 = 0` treated as `1`.
+///
+/// This matches flowCore's default `read.FCS(transformation = "linearize")`
+/// and FlowKit. `$PnG` is reported in metadata but intentionally not applied,
+/// matching flowCore's default and FlowJo's displayed values.
+fn apply_log_amplification(
+    events: &mut [Vec<f64>],
+    channels: &[FcsChannel],
+    data_type: char,
+) -> Result<(), FcsError> {
+    let mut log_channels = Vec::new();
+    for (position, channel) in channels.iter().enumerate() {
+        if !channel.uses_log_amplification(data_type) {
+            continue;
+        }
+        let Some(amplification) = channel.amplification else {
+            continue;
+        };
+        let range = match channel.range {
+            Some(range) if range > 0 => range as f64,
+            _ => {
+                return Err(FcsError::InvalidText(format!(
+                    "log-amplified parameter $P{}E requires a positive $P{}R",
+                    channel.index, channel.index
+                )));
+            }
+        };
+        let zero_offset = if amplification.zero_offset > 0.0 {
+            amplification.zero_offset
+        } else {
+            1.0
+        };
+        log_channels.push((position, amplification.decades, range, zero_offset));
+    }
+
+    if log_channels.is_empty() {
+        return Ok(());
+    }
+
+    for row in events.iter_mut() {
+        for &(position, decades, range, zero_offset) in &log_channels {
+            if let Some(value) = row.get_mut(position) {
+                *value = 10f64.powf(decades * *value / range) * zero_offset;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn optional_f64(metadata: &BTreeMap<String, String>, key: &str) -> Result<Option<f64>, FcsError> {
@@ -1431,6 +1497,76 @@ mod tests {
             })
         );
         assert_eq!(parsed.channels[0].gain, Some(2.25));
+        // Floating-point data is already linear; $PnE must not be re-applied
+        // and $PnG is reported but not applied.
+        assert!(!parsed.channels[0].uses_log_amplification(parsed.data_type));
+        assert_eq!(parsed.events, vec![vec![1.0]]);
+    }
+
+    #[test]
+    fn decodes_log_amplified_integer_channels_to_linear_values() {
+        let bytes = build_integer_test_fcs_with_extra_metadata(
+            vec![
+                ("FL1-H", 16, 1024),
+                ("FL2-H", 16, 1024),
+                ("FSC-H", 16, 1024),
+            ],
+            vec![
+                vec![0, 0, 0],
+                vec![256, 256, 256],
+                vec![512, 512, 512],
+                vec![1023, 1023, 1023],
+            ],
+            Endianness::Little,
+            PackedTestStorage::EventBytePadded,
+            vec![
+                // CellQuest-style "4,0": zero offset of 0 is treated as 1.
+                ("$P1E", "4,0"),
+                ("$P2E", "2,2"),
+                ("$P3E", "0,0"),
+                ("$P3G", "2.5"),
+            ],
+        );
+
+        let parsed = parse(&bytes).expect("log-amplified integer FCS");
+        assert!(parsed.channels[0].uses_log_amplification(parsed.data_type));
+        assert!(parsed.channels[1].uses_log_amplification(parsed.data_type));
+        assert!(!parsed.channels[2].uses_log_amplification(parsed.data_type));
+
+        // value = 10^(f1 * channel / $PnR) * f2, reference values from Python.
+        let expected = [
+            [1.0, 2.0, 0.0],
+            [10.0, 6.324555320336759, 256.0],
+            [100.0, 20.0, 512.0],
+            [9910.45856248861, 199.10257218317003, 1023.0],
+        ];
+        for (row, expected_row) in parsed.events.iter().zip(expected.iter()) {
+            for (actual, expected) in row.iter().zip(expected_row.iter()) {
+                assert!(
+                    (actual - expected).abs() <= 1e-9 * expected.abs().max(1.0),
+                    "expected {expected}, got {actual}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_log_amplified_integer_channels_without_range() {
+        let bytes = build_integer_test_fcs_with_extra_metadata(
+            vec![("FL1-H", 16, 0)],
+            vec![vec![512]],
+            Endianness::Little,
+            PackedTestStorage::EventBytePadded,
+            vec![("$P1E", "4,1")],
+        );
+
+        let error = parse(&bytes).expect_err("log channel without range should fail");
+        assert_eq!(
+            error,
+            FcsError::InvalidText(
+                "log-amplified parameter $P1E requires a positive $P1R".to_string()
+            )
+        );
     }
 
     #[test]
@@ -1998,6 +2134,16 @@ mod tests {
         byte_order: Endianness,
         storage: PackedTestStorage,
     ) -> Vec<u8> {
+        build_integer_test_fcs_with_extra_metadata(channels, rows, byte_order, storage, vec![])
+    }
+
+    fn build_integer_test_fcs_with_extra_metadata(
+        channels: Vec<(&str, u32, u64)>,
+        rows: Vec<Vec<u64>>,
+        byte_order: Endianness,
+        storage: PackedTestStorage,
+        extra_metadata: Vec<(&str, &str)>,
+    ) -> Vec<u8> {
         let delimiter = '/';
         let event_count = rows.len();
         let parameter_count = channels.len();
@@ -2021,6 +2167,9 @@ mod tests {
             metadata.push((format!("$P{channel_index}N"), (*name).to_string()));
             metadata.push((format!("$P{channel_index}B"), bits.to_string()));
             metadata.push((format!("$P{channel_index}R"), range.to_string()));
+        }
+        for (key, value) in extra_metadata {
+            metadata.push((key.to_string(), value.to_string()));
         }
 
         let bit_widths = channels

@@ -15,7 +15,7 @@ pub use bitmask::BitMask;
 pub use command::{Command, CommandLog, CommandRecord};
 pub use gating::{
     GateDefinition, GateShape, GatingError, Point2D, PolygonGate, Population, RangeGate,
-    RectangleGate, SampleError, SampleFrame,
+    RectangleGate, SampleError, SampleFrame, apply_gate_with_transforms,
 };
 pub use hash::{StableHasher, stable_hash_bytes, stable_hash_str};
 pub use json::{JsonError, JsonValue};

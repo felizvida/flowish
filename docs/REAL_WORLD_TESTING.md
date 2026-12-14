@@ -23,6 +23,17 @@ The suite lives in:
 - parser regression coverage for rejecting non-finite compensation values before they can affect downstream analysis
 - current compatibility target: `39/39` files pass under `--require-all-pass`
 
+## Event-Value Cross-Check
+
+Matching header fields is not enough: a parser can report the right event count and still decode the wrong numbers. For every passing dataset the runner also compares decoded event values against `scripts/fcs_reference_decoder.py`, a small standard-library-only decoder written from the FCS 3.1 specification independently of the Rust parser.
+
+- `inspect-fcs-json` emits an `event_digest` with the first 5 decoded events, per-channel means/minimums/maximums, and the 1-based indices of log-amplified channels
+- the runner checks the preview events and channel means against the reference within a relative tolerance of `1e-9`, and checks that the same channels were treated as log-amplified
+- the reference covers byte-aligned integer, float and double list-mode data for the first data set; other layouts (bit-packed integers, ASCII) are reported as `skipped` rather than silently passing, and the summary prints how many datasets were cross-checked versus skipped
+- value semantics follow flowCore's default `read.FCS(transformation = "linearize")` and FlowKit: integer channels with `$PnE = f1,f2` and `f1 > 0` decode to `10^(f1 * channel / $PnR) * f2` (with `f2 = 0` treated as `1`), `$PnE` is ignored for floating-point data, and `$PnG` is reported but not applied
+
+In the current corpus, 22 of the 39 files are integer files with log-amplified channels (FACSCalibur, Cytek xP5 and the FlowCal tutorial data), so this check guards the values those files produce, not just their metadata.
+
 The manifest stores, for every dataset:
 
 - pinned source repo and commit

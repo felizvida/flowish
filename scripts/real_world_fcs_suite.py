@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,9 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fcs_reference_decoder  # noqa: E402
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -287,6 +291,88 @@ def compare_success(actual: dict[str, Any], expected: dict[str, Any]) -> list[st
     return mismatches
 
 
+VALUE_RELATIVE_TOLERANCE = 1e-9
+# Must match EVENT_DIGEST_PREVIEW_ROWS in crates/flowjoish-cli/src/main.rs.
+PREVIEW_ROWS = 5
+
+
+def _values_match(actual: Any, expected: float) -> bool:
+    if not math.isfinite(expected):
+        return actual is None
+    if not isinstance(actual, (int, float)) or isinstance(actual, bool):
+        return False
+    return abs(float(actual) - expected) <= VALUE_RELATIVE_TOLERANCE * max(1.0, abs(expected))
+
+
+def compare_event_values(
+    actual: dict[str, Any], dataset_path: Path
+) -> tuple[list[str], str]:
+    """Cross-check decoded event values against the stdlib reference decoder.
+
+    Returns (mismatches, note). An empty mismatch list with a "skipped" note
+    means the reference decoder does not cover this layout.
+    """
+    try:
+        reference = fcs_reference_decoder.decode_first_data_set(dataset_path)
+    except fcs_reference_decoder.ReferenceUnsupported as error:
+        return [], f"skipped: {error}"
+    except Exception as error:  # reference itself could not read the file
+        return [], f"skipped: reference decoder error: {error}"
+
+    digest = actual.get("event_digest")
+    if not isinstance(digest, dict):
+        return ["event_digest missing from inspect-fcs-json output"], "checked"
+
+    mismatches: list[str] = []
+
+    expected_log = [index + 1 for index in reference.log_channels]
+    actual_log = digest.get("log_amplified_channels")
+    if actual_log != expected_log:
+        mismatches.append(
+            f"log_amplified_channels: expected {expected_log!r}, found {actual_log!r}"
+        )
+
+    expected_preview = reference.events[:PREVIEW_ROWS]
+    actual_preview = digest.get("preview_events") or []
+    if len(actual_preview) != len(expected_preview):
+        mismatches.append(
+            f"preview_events: expected {len(expected_preview)} rows, found {len(actual_preview)}"
+        )
+    for row_index, (actual_row, expected_row) in enumerate(
+        zip(actual_preview, expected_preview)
+    ):
+        if len(actual_row) != len(expected_row):
+            mismatches.append(
+                f"preview_events[{row_index}]: expected {len(expected_row)} values, found {len(actual_row)}"
+            )
+            continue
+        for channel_index, (value, expected) in enumerate(zip(actual_row, expected_row)):
+            if not _values_match(value, expected):
+                mismatches.append(
+                    f"preview_events[{row_index}][{reference.channel_names[channel_index]}]: "
+                    f"expected {expected!r}, found {value!r}"
+                )
+
+    expected_means = fcs_reference_decoder.channel_means(reference.events)
+    actual_means = digest.get("channel_means") or []
+    if len(actual_means) != len(expected_means):
+        mismatches.append(
+            f"channel_means: expected {len(expected_means)} values, found {len(actual_means)}"
+        )
+    for channel_index, (value, expected) in enumerate(zip(actual_means, expected_means)):
+        if not _values_match(value, expected):
+            mismatches.append(
+                f"channel_means[{reference.channel_names[channel_index]}]: "
+                f"expected {expected!r}, found {value!r}"
+            )
+
+    # Keep reports readable when a systematic bug touches every channel.
+    if len(mismatches) > 12:
+        extra = len(mismatches) - 12
+        mismatches = mismatches[:12] + [f"... {extra} more value mismatches"]
+    return mismatches, "checked"
+
+
 def evaluate_dataset(
     cli_path: Path,
     dataset: dict[str, Any],
@@ -305,6 +391,9 @@ def evaluate_dataset(
         except json.JSONDecodeError as error:
             return "fail", [f"inspect-fcs-json returned invalid JSON: {error}"], None
         mismatches = compare_success(actual, expected)
+        value_mismatches, value_note = compare_event_values(actual, cached_path)
+        mismatches.extend(value_mismatches)
+        actual = {**actual, "value_check": value_note}
         if mismatches:
             return "fail", mismatches, actual
         return "pass", [], actual
@@ -365,6 +454,8 @@ def main() -> int:
         "hydrated_from_cache": 0,
         "hydrated_from_local_copy": 0,
         "hydrated_from_download": 0,
+        "value_checked": 0,
+        "value_skipped": 0,
         "results": [],
     }
 
@@ -416,12 +507,18 @@ def main() -> int:
             require_all_pass=args.require_all_pass,
         )
         summary[status] += 1
+        value_check = actual.get("value_check") if isinstance(actual, dict) else None
+        if value_check == "checked":
+            summary["value_checked"] += 1
+        elif isinstance(value_check, str):
+            summary["value_skipped"] += 1
         result = {
             "id": dataset["id"],
             "status": status,
             "hydrated_from": hydrated_from,
             "cache_path": str(cached_path),
             "messages": messages,
+            "value_check": value_check,
             "actual": actual,
         }
         summary["results"].append(result)
@@ -447,6 +544,12 @@ def main() -> int:
         f"{summary['hydrated_from_local_copy']} local copy, "
         f"{summary['hydrated_from_download']} download."
     )
+    if not args.hydrate_only:
+        print(
+            "Event values: "
+            f"{summary['value_checked']} cross-checked against the reference decoder, "
+            f"{summary['value_skipped']} skipped (layout not covered)."
+        )
     return 1 if summary["fail"] else 0
 
 

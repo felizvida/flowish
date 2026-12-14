@@ -2,7 +2,22 @@
 
 ## Unreleased
 
-No unreleased changes yet.
+### Scientific correctness
+
+- Fixed compensation orientation. `$SPILLOVER`/`$SPILL` matrices are row-major with row *i* describing detector *i*'s spill into other detectors, so compensation is now `observed · S⁻¹` (flowCore `exprs %*% solve(spill)`, FlowKit) instead of the transposed `S⁻¹ · observed`. With FL1 spilling 20% into FL2, an event at FL1 = 110, FL2 = 70 now compensates to FL1 = 110, FL2 = 48 (previously FL1 = 96, FL2 = 70). The golden values in `scientific_correctness.rs` were regenerated from an independent numpy calculation, and a three-channel asymmetric round-trip test was added.
+- The FCS parser now linearizes log-amplified integer channels: when `$PnE = f1,f2` with `f1 > 0`, stored channel numbers become `10^(f1 · channel / $PnR) · f2` (with `f2 = 0` treated as `1`), matching flowCore's default and FlowKit. Previously these channels came through as raw 0–1023 channel numbers. `$PnE` is ignored for floating-point data, and `$PnG` is still reported but not applied.
+- `inspect-fcs-json` now emits an `event_digest` (preview events, per-channel means/minimums/maximums, log-amplified channel indices), and the real-world corpus runner cross-checks decoded values against a new independent reference decoder (`scripts/fcs_reference_decoder.py`) instead of only comparing header metadata.
+- Gates are now bound to the transform each axis was drawn in (the Gating-ML 2.0 / FlowKit model). Gate commands record `x_transform`/`y_transform` (`transform` for range gates); replay evaluates them on compensated linear data passed through those transforms, so changing a channel's display transform no longer silently changes which events an existing gate selects. Plot overlays re-express bound gates in the current display space (polygons get a densified `outline` that follows the curved boundary). Gate edits made under a new transform re-bind the gate to it. Gate templates bind legacy gates to the source sample's transforms before they are saved or applied.
+- Channels recorded with log amplifiers (`$PnE` with `f1 > 0` on integer data, e.g. FACSCalibur fluorescence channels) now open on a `Signed Log10` display axis instead of linear, matching CellQuest and FlowJo. Other channels still open linear; the default is derived from the FCS file, adds no analysis action, and is overridden by any explicit transform choice.
+- Population statistics, CSV exports, comparisons and derived metrics are now computed on compensated linear values instead of display-transformed values, so means, medians, geometric means, percentiles and CVs are on the instrument scale (as in FlowJo and flowCore).
+
+### Compatibility notes
+
+- Command logs and workspaces from earlier versions still load unchanged: gates without recorded transforms keep the old behaviour (evaluated in the sample's current transform), and their command hashes are unchanged because absent transforms are not serialized.
+- Reported statistics for any channel with a non-linear transform change from transformed units to linear units.
+- Analyses of samples with compensation enabled, or of integer FCS files with log-amplified channels, will produce different (corrected) values than v0.4.0.
+- Workspaces saved with v0.4.0 that include log-amplified integer samples will refuse to load because the parsed-sample fingerprint changes; the error now explains that the source file is unchanged and the sample should be re-imported and re-gated. Gates drawn on raw channel numbers would not select the intended events on linearized data.
+- Workspaces that use compensation still load (the fingerprint covers the uncompensated sample), but gates drawn on compensated channels were placed on the transposed values and should be reviewed.
 
 ## v0.4.0 - 2026-05-21
 

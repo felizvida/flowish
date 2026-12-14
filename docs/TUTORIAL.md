@@ -144,7 +144,8 @@ Good first choices:
 
 Expected result:
 
-- the scatter plot updates immediately
+- the scatter plot updates immediately, and existing gates are redrawn in the new space but keep selecting the same events
+- stats stay on the linear instrument scale
 - the analysis history gains a new transform action
 - the workspace will remember the transform if you save it later
 

@@ -94,6 +94,47 @@ fn inspect_fcs_json_emits_structured_output() {
         Some(2)
     );
 
+    // Float data: $P1E is reported but not applied, so values are unchanged.
+    let digest = parsed
+        .get("event_digest")
+        .and_then(JsonValue::as_object)
+        .expect("event digest object");
+    let as_numbers = |value: &JsonValue| {
+        value
+            .as_array()
+            .expect("number array")
+            .iter()
+            .map(|entry| entry.as_f64().expect("number"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        digest
+            .get("log_amplified_channels")
+            .and_then(JsonValue::as_array)
+            .map(|values| values.len()),
+        Some(0)
+    );
+    let preview = digest
+        .get("preview_events")
+        .and_then(JsonValue::as_array)
+        .expect("preview events");
+    assert_eq!(
+        preview.iter().map(as_numbers).collect::<Vec<_>>(),
+        vec![vec![1.0, 2.0], vec![3.0, 4.0]]
+    );
+    assert_eq!(
+        as_numbers(digest.get("channel_means").expect("means")),
+        vec![2.0, 3.0]
+    );
+    assert_eq!(
+        as_numbers(digest.get("channel_minimums").expect("minimums")),
+        vec![1.0, 2.0]
+    );
+    assert_eq!(
+        as_numbers(digest.get("channel_maximums").expect("maximums")),
+        vec![3.0, 4.0]
+    );
+
     let acquisition = parsed
         .get("acquisition")
         .and_then(JsonValue::as_object)

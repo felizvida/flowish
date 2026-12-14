@@ -78,6 +78,8 @@ fn gating_log() -> CommandLog {
         x_max: 35.0,
         y_min: 0.0,
         y_max: 35.0,
+        x_transform: None,
+        y_transform: None,
     });
     log.append(Command::PolygonGate {
         sample_id: "golden-sample".to_string(),
@@ -91,6 +93,8 @@ fn gating_log() -> CommandLog {
             Point2D { x: 6.0, y: 10.0 },
             Point2D { x: 0.0, y: 10.0 },
         ],
+        x_transform: None,
+        y_transform: None,
     });
     log
 }
@@ -100,14 +104,18 @@ fn golden_compensation_and_transforms_are_numerically_stable() {
     let processed = processed_sample();
     let events = processed.events();
 
-    assert_close(events[0][2], 1.9867717342662448);
-    assert_close(events[0][3], 0.881373587019543);
-    assert_close(events[1][2], 2.2855573090077736);
-    assert_close(events[1][3], 1.4436354751788103);
-    assert_close(events[2][2], 2.4608978427565478);
-    assert_close(events[2][3], 1.8184464592320668);
-    assert_close(events[3][2], 2.6541765418779604);
-    assert_close(events[3][3], 1.985160492293);
+    // Compensated (flowCore convention, observed · S⁻¹) FL1/FL2 are
+    // [110, 48], [220, 96], [330, 144], [500, 150]; FL1 then gets signed log10
+    // and FL2 gets asinh(x / 70). Reference values computed independently with
+    // numpy: `events @ np.linalg.inv(S)`.
+    assert_close(events[0][2], 2.0453229787866576);
+    assert_close(events[0][3], 0.6409239854953003);
+    assert_close(events[1][2], 2.3443922736851106);
+    assert_close(events[1][3], 1.1212622772522196);
+    assert_close(events[2][2], 2.519827993775719);
+    assert_close(events[2][3], 1.4689023267271097);
+    assert_close(events[3][2], 2.699837725867246);
+    assert_close(events[3][3], 1.5057567907963514);
 
     assert_eq!(events[0][0], 10.0);
     assert_eq!(events[0][1], 10.0);
@@ -193,10 +201,10 @@ fn golden_population_stats_match_expected_values() {
         .find(|stats| stats.channel == "CD4")
         .expect("CD4 child stats");
 
-    assert_close(child_fl1.mean.expect("FL1 mean"), 2.1361645216370094);
-    assert_close(child_fl1.median.expect("FL1 median"), 2.1361645216370094);
-    assert_close(child_fl2.mean.expect("FL2 mean"), 1.1625045310991767);
-    assert_close(child_fl2.median.expect("FL2 median"), 1.1625045310991767);
+    assert_close(child_fl1.mean.expect("FL1 mean"), 2.1948576262358843);
+    assert_close(child_fl1.median.expect("FL1 median"), 2.1948576262358843);
+    assert_close(child_fl2.mean.expect("FL2 mean"), 0.88109313137376);
+    assert_close(child_fl2.median.expect("FL2 median"), 0.88109313137376);
     assert_close(child_cd4.mean.expect("CD4 mean"), 8.5);
     assert_close(child_cd4.median.expect("CD4 median"), 8.5);
     assert_close(

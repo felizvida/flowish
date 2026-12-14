@@ -13,7 +13,8 @@ use flowjoish_core::{
     apply_sample_analysis, compute_population_stats_table,
 };
 use flowjoish_fcs::{
-    FcsAcquisitionMetadata, FcsFile, parse as parse_fcs, parse_data_sets as parse_fcs_data_sets,
+    FcsAcquisitionMetadata, FcsChannel, FcsFile, parse as parse_fcs,
+    parse_data_sets as parse_fcs_data_sets,
 };
 
 #[derive(Clone, Debug)]
@@ -44,6 +45,29 @@ struct DesktopSampleArtifact {
     raw_sample: SampleFrame,
     compensation: Option<CompensationMatrix>,
     acquisition: FcsAcquisitionMetadata,
+    /// Display transforms a sample opens with before any analysis action.
+    /// Derived from the FCS file itself (log-amplified `$PnE` channels open on
+    /// a log axis, as in CellQuest and FlowJo), so it is recomputed identically
+    /// whenever the source file is re-read and needs no workspace storage.
+    default_transforms: BTreeMap<String, ChannelTransform>,
+}
+
+/// Channels recorded with log amplifiers (`$PnE` with `f1 > 0` on integer
+/// data) open on a signed-log10 axis; every other channel opens linear.
+/// Their decoded values are always >= 1, so signed log10 is exact for them.
+/// `sample_channels` are the sample's (de-duplicated) channel names in FCS
+/// parameter order.
+fn default_display_transforms(
+    channels: &[FcsChannel],
+    data_type: char,
+    sample_channels: &[String],
+) -> BTreeMap<String, ChannelTransform> {
+    channels
+        .iter()
+        .zip(sample_channels)
+        .filter(|(channel, _)| channel.uses_log_amplification(data_type))
+        .map(|(_, name)| (name.clone(), ChannelTransform::SignedLog10))
+        .collect()
 }
 
 #[derive(Clone, Debug, Default)]
@@ -170,6 +194,50 @@ impl SampleAnalysisState {
     fn compensation_override_active(&self) -> bool {
         self.compensation_override.is_some()
     }
+}
+
+/// Compensated-but-untransformed sample (gating input and statistics scale)
+/// and the display sample (compensated, then per-channel transforms applied).
+fn analysis_frames(
+    raw_sample: &SampleFrame,
+    compensation: Option<&CompensationMatrix>,
+    profile: &SampleAnalysisProfile,
+) -> Result<(SampleFrame, SampleFrame), String> {
+    let compensation_only = SampleAnalysisProfile {
+        compensation_enabled: profile.compensation_enabled,
+        transforms: BTreeMap::new(),
+    };
+    let compensated = apply_sample_analysis(raw_sample, compensation, &compensation_only)
+        .map_err(|error| error.to_string())?;
+    let transforms_only = SampleAnalysisProfile {
+        compensation_enabled: false,
+        transforms: profile.transforms.clone(),
+    };
+    let display = apply_sample_analysis(&compensated, None, &transforms_only)
+        .map_err(|error| error.to_string())?;
+    Ok((compensated, display))
+}
+
+/// Replay environment that evaluates gates on compensated linear values.
+/// Bound gates apply their own transforms; legacy unbound gates fall back to
+/// the sample's current profile, exactly as before transform binding.
+fn gating_environment(
+    compensated: &SampleFrame,
+    profile: &SampleAnalysisProfile,
+) -> Result<ReplayEnvironment, String> {
+    let mut environment = ReplayEnvironment::new();
+    environment
+        .insert_sample_with_profile(compensated.clone(), profile.clone())
+        .map_err(|error| error.to_string())?;
+    Ok(environment)
+}
+
+struct SampleReplay {
+    compensated: SampleFrame,
+    display: SampleFrame,
+    analysis_state: SampleAnalysisState,
+    state: WorkspaceState,
+    execution_hash: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -695,8 +763,10 @@ impl AnalysisActionLog {
         sample_id: &str,
         raw_sample: &SampleFrame,
         compensation: Option<&CompensationMatrix>,
+        default_transforms: &BTreeMap<String, ChannelTransform>,
     ) -> Result<SampleAnalysisState, String> {
         let mut state = SampleAnalysisState::default();
+        state.profile.transforms = default_transforms.clone();
         for record in &self.records {
             if record.action.sample_id() != sample_id {
                 return Err(format!(
@@ -1199,6 +1269,7 @@ impl DesktopSession {
                 raw_sample: sample,
                 compensation: None,
                 acquisition: FcsAcquisitionMetadata::default(),
+                default_transforms: BTreeMap::new(),
             },
         );
 
@@ -1287,8 +1358,13 @@ impl DesktopSession {
             .redo_stacks
             .get(&self.sample_id)
             .ok_or_else(|| format!("missing redo state for sample '{}'", self.sample_id))?;
-        let (processed_sample, analysis_state, state, execution_hash) =
-            self.active_replay_state()?;
+        let SampleReplay {
+            compensated: compensated_sample,
+            display: processed_sample,
+            analysis_state,
+            state,
+            execution_hash,
+        } = self.active_replay_frames()?;
         let plot_specs = default_plot_specs(&processed_sample);
         let plot_ranges = view_log.replay_ranges(
             processed_sample.sample_id(),
@@ -1374,7 +1450,7 @@ impl DesktopSession {
             ),
             (
                 "population_stats",
-                population_stats_json(&processed_sample, &state)?,
+                population_stats_json(&compensated_sample, &state)?,
             ),
             ("derived_metric", self.derived_metric.to_json_value()),
             (
@@ -1383,6 +1459,7 @@ impl DesktopSession {
                     &processed_sample,
                     &state,
                     command_log,
+                    &analysis_state.profile,
                     &plot_specs,
                     &plot_ranges,
                 )?,
@@ -1461,6 +1538,18 @@ impl DesktopSession {
             Ok(log) => log.clone(),
             Err(message) => return error_json_value(message),
         };
+        // Bind the gate to the transforms it was drawn in, so later display
+        // transform changes cannot silently change which events it selects.
+        let profile = match self.active_analysis_profile() {
+            Ok(profile) => profile,
+            Err(message) => return error_json_value(message),
+        };
+        let command = match next_log
+            .bind_command_transforms(command, |channel| profile.transform_for(channel))
+        {
+            Ok(command) => command,
+            Err(error) => return error_json_value(error.to_string()),
+        };
         next_log.append(command);
         let (_, _, _, replay_environment) = match self.active_processed_environment() {
             Ok(state) => state,
@@ -1491,7 +1580,17 @@ impl DesktopSession {
             Ok(log) => log.clone(),
             Err(message) => return error_json_value(message),
         };
+        let profile = match self.active_analysis_profile() {
+            Ok(profile) => profile,
+            Err(message) => return error_json_value(message),
+        };
         for command in commands {
+            let command = match next_log
+                .bind_command_transforms(command, |channel| profile.transform_for(channel))
+            {
+                Ok(command) => command,
+                Err(error) => return error_json_value(error.to_string()),
+            };
             next_log.append(command);
         }
         let (_, _, _, replay_environment) = match self.active_processed_environment() {
@@ -1569,6 +1668,8 @@ impl DesktopSession {
                     x_max,
                     y_min,
                     y_max,
+                    x_transform: None,
+                    y_transform: None,
                 },
             )
             .collect())
@@ -1602,22 +1703,21 @@ impl DesktopSession {
             artifact.raw_sample.sample_id(),
             &artifact.raw_sample,
             artifact.compensation.as_ref(),
+            &artifact.default_transforms,
         ) {
             Ok(state) => state,
             Err(message) => return error_json_value(message),
         };
-        let processed_sample = match apply_sample_analysis(
+        let replay_environment = match analysis_frames(
             &artifact.raw_sample,
             analysis_state.effective_compensation(artifact.compensation.as_ref()),
             &analysis_state.profile,
-        ) {
-            Ok(sample) => sample,
-            Err(error) => return error_json_value(error.to_string()),
+        )
+        .and_then(|(compensated, _)| gating_environment(&compensated, &analysis_state.profile))
+        {
+            Ok(environment) => environment,
+            Err(message) => return error_json_value(message),
         };
-        let mut replay_environment = ReplayEnvironment::new();
-        if let Err(error) = replay_environment.insert_sample(processed_sample) {
-            return error_json_value(error.to_string());
-        }
         if let Err(error) = self.active_command_log().and_then(|command_log| {
             command_log
                 .replay(&replay_environment)
@@ -1654,8 +1754,12 @@ impl DesktopSession {
         };
         next_log.append(action);
 
-        let (processed_sample, _, state, _) = match self.active_replay_state() {
-            Ok(state) => state,
+        let SampleReplay {
+            display: processed_sample,
+            state,
+            ..
+        } = match self.active_replay_frames() {
+            Ok(replay) => replay,
             Err(message) => return error_json_value(message),
         };
         let plot_specs = default_plot_specs(&processed_sample);
@@ -2062,12 +2166,16 @@ impl DesktopSession {
         if source_log.is_empty() {
             return error_json_value("active sample has no gate commands to save as a template");
         }
-
-        let document = match gate_template_document_json(&source_sample_id, source_info, source_log)
-        {
-            Ok(value) => value.stringify_canonical(),
+        let source_log = match self.bound_command_log_for_sample(&source_sample_id) {
+            Ok(log) => log,
             Err(message) => return error_json_value(message),
         };
+
+        let document =
+            match gate_template_document_json(&source_sample_id, source_info, &source_log) {
+                Ok(value) => value.stringify_canonical(),
+                Err(message) => return error_json_value(message),
+            };
         if let Err(error) = fs::write(template_path, document) {
             return error_json_value(format!(
                 "failed to write gate template '{}': {error}",
@@ -2388,17 +2496,7 @@ impl DesktopSession {
     fn active_processed_environment(
         &self,
     ) -> Result<(SampleFrame, SampleAnalysisProfile, u64, ReplayEnvironment), String> {
-        let (processed_sample, analysis_state, _, execution_hash) = self.active_replay_state()?;
-        let mut environment = ReplayEnvironment::new();
-        environment
-            .insert_sample(processed_sample.clone())
-            .map_err(|error| error.to_string())?;
-        Ok((
-            processed_sample,
-            analysis_state.profile,
-            execution_hash,
-            environment,
-        ))
+        self.processed_environment_for_sample(&self.sample_id)
     }
 
     fn active_replay_state(
@@ -2431,45 +2529,91 @@ impl DesktopSession {
             .ok_or_else(|| format!("missing sample artifact for sample '{sample_id}'"))
     }
 
+    /// Returns the compensated sample, profile, execution hash and a gating
+    /// environment for replaying (extended) command logs of `sample_id`.
     fn processed_environment_for_sample(
         &self,
         sample_id: &str,
     ) -> Result<(SampleFrame, SampleAnalysisProfile, u64, ReplayEnvironment), String> {
-        let (processed_sample, analysis_state, _, execution_hash) =
-            self.replay_state_for_sample(sample_id)?;
-        let mut environment = ReplayEnvironment::new();
-        environment
-            .insert_sample(processed_sample.clone())
-            .map_err(|error| error.to_string())?;
+        let replay = self.replay_frames_for_sample(sample_id)?;
+        let environment = gating_environment(&replay.compensated, &replay.analysis_state.profile)?;
         Ok((
-            processed_sample,
-            analysis_state.profile,
-            execution_hash,
+            replay.compensated,
+            replay.analysis_state.profile,
+            replay.execution_hash,
             environment,
         ))
     }
 
+    /// `(compensated sample, analysis state, gating state, execution hash)`.
+    /// Statistics are computed on the compensated sample (linear scale).
     fn replay_state_for_sample(
         &self,
         sample_id: &str,
     ) -> Result<(SampleFrame, SampleAnalysisState, WorkspaceState, u64), String> {
+        let replay = self.replay_frames_for_sample(sample_id)?;
+        Ok((
+            replay.compensated,
+            replay.analysis_state,
+            replay.state,
+            replay.execution_hash,
+        ))
+    }
+
+    fn active_replay_frames(&self) -> Result<SampleReplay, String> {
+        self.replay_frames_for_sample(&self.sample_id)
+    }
+
+    fn active_analysis_profile(&self) -> Result<SampleAnalysisProfile, String> {
+        self.analysis_profile_for(&self.sample_id)
+    }
+
+    fn analysis_profile_for(&self, sample_id: &str) -> Result<SampleAnalysisProfile, String> {
+        let artifact = self.sample_artifact_for(sample_id)?;
+        let analysis_log = self.analysis_log_for_sample(sample_id)?;
+        Ok(analysis_log
+            .replay_state(
+                artifact.raw_sample.sample_id(),
+                &artifact.raw_sample,
+                artifact.compensation.as_ref(),
+                &artifact.default_transforms,
+            )?
+            .profile)
+    }
+
+    /// Copy of a sample's command log in which legacy unbound gates are bound
+    /// to that sample's current transforms. Used before a log leaves its
+    /// sample (templates), so it keeps meaning what the user saw.
+    fn bound_command_log_for_sample(&self, sample_id: &str) -> Result<CommandLog, String> {
+        let profile = self.analysis_profile_for(sample_id)?;
+        let source_log = self.command_log_for_sample(sample_id)?;
+        let mut bound_log = CommandLog::new();
+        for record in source_log.records() {
+            let command = bound_log
+                .bind_command_transforms(record.command.clone(), |channel| {
+                    profile.transform_for(channel)
+                })
+                .map_err(|error| error.to_string())?;
+            bound_log.append(command);
+        }
+        Ok(bound_log)
+    }
+
+    fn replay_frames_for_sample(&self, sample_id: &str) -> Result<SampleReplay, String> {
         let artifact = self.sample_artifact_for(sample_id)?;
         let analysis_log = self.analysis_log_for_sample(sample_id)?;
         let analysis_state = analysis_log.replay_state(
             artifact.raw_sample.sample_id(),
             &artifact.raw_sample,
             artifact.compensation.as_ref(),
+            &artifact.default_transforms,
         )?;
-        let processed_sample = apply_sample_analysis(
+        let (compensated, display) = analysis_frames(
             &artifact.raw_sample,
             analysis_state.effective_compensation(artifact.compensation.as_ref()),
             &analysis_state.profile,
-        )
-        .map_err(|error| error.to_string())?;
-        let mut environment = ReplayEnvironment::new();
-        environment
-            .insert_sample(processed_sample.clone())
-            .map_err(|error| error.to_string())?;
+        )?;
+        let environment = gating_environment(&compensated, &analysis_state.profile)?;
         let state = self
             .command_log_for_sample(sample_id)?
             .replay(&environment)
@@ -2479,7 +2623,13 @@ impl DesktopSession {
         hasher.update_u64(analysis_log.execution_hash());
         hasher.update_u64(state.execution_hash);
 
-        Ok((processed_sample, analysis_state, state, hasher.finish_u64()))
+        Ok(SampleReplay {
+            compensated,
+            display,
+            analysis_state,
+            state,
+            execution_hash: hasher.finish_u64(),
+        })
     }
 
     fn comparison_state_hash(&self) -> Result<u64, String> {
@@ -2656,8 +2806,8 @@ impl DesktopSession {
         source_sample_id: &str,
         target_sample_id: &str,
     ) -> Result<CommandLog, String> {
-        let source_log = self.command_log_for_sample(source_sample_id)?;
-        Ok(remap_command_log_to_sample(source_log, target_sample_id))
+        let source_log = self.bound_command_log_for_sample(source_sample_id)?;
+        Ok(remap_command_log_to_sample(&source_log, target_sample_id))
     }
 
     fn gate_template_readiness_json(&self) -> Result<JsonValue, String> {
@@ -2965,6 +3115,8 @@ impl ImportedSession {
                     &acquisition,
                 );
                 let metadata = SampleMetadata::from_acquisition(&acquisition);
+                let fcs_channels = parsed.channels.clone();
+                let data_type = parsed.data_type;
                 let sample = parsed
                     .into_sample_frame(sample_id.clone())
                     .map_err(|error| {
@@ -2985,6 +3137,11 @@ impl ImportedSession {
                 sample_artifacts.insert(
                     sample_id.clone(),
                     DesktopSampleArtifact {
+                        default_transforms: default_display_transforms(
+                            &fcs_channels,
+                            data_type,
+                            sample.channels(),
+                        ),
                         raw_sample: sample,
                         compensation,
                         acquisition,
@@ -3080,17 +3237,15 @@ impl ImportedSession {
                 sample_id,
                 &artifact.raw_sample,
                 artifact.compensation.as_ref(),
+                &artifact.default_transforms,
             )?;
-            let processed_sample = apply_sample_analysis(
+            let (compensated_sample, processed_sample) = analysis_frames(
                 &artifact.raw_sample,
                 analysis_state.effective_compensation(artifact.compensation.as_ref()),
                 &analysis_state.profile,
-            )
-            .map_err(|error| error.to_string())?;
-            let mut replay_environment = ReplayEnvironment::new();
-            replay_environment
-                .insert_sample(processed_sample.clone())
-                .map_err(|error| error.to_string())?;
+            )?;
+            let replay_environment =
+                gating_environment(&compensated_sample, &analysis_state.profile)?;
             let log = workspace
                 .command_logs
                 .get(sample_id)
@@ -5068,6 +5223,7 @@ fn load_sample_artifact_from_source(
                 raw_sample: demo_sample(sample_id.to_string())?,
                 compensation: None,
                 acquisition: FcsAcquisitionMetadata::default(),
+                default_transforms: BTreeMap::new(),
             };
             validate_workspace_sample_integrity(sample_id, integrity, None, &artifact)?;
             Ok(artifact)
@@ -5079,10 +5235,17 @@ fn load_sample_artifact_from_source(
             let parsed = parse_fcs_data_set_for_workspace(path, &bytes, source_data_set_index)?;
             let compensation = parsed.compensation.clone();
             let acquisition = parsed.acquisition.clone();
+            let fcs_channels = parsed.channels.clone();
+            let data_type = parsed.data_type;
             let raw_sample = parsed
                 .into_sample_frame(sample_id.to_string())
                 .map_err(|error| format!("failed to convert FCS file '{}': {error}", path))?;
             let artifact = DesktopSampleArtifact {
+                default_transforms: default_display_transforms(
+                    &fcs_channels,
+                    data_type,
+                    raw_sample.channels(),
+                ),
                 raw_sample,
                 compensation,
                 acquisition,
@@ -5163,8 +5326,21 @@ fn validate_workspace_sample_integrity(
 
     let actual_fingerprint = artifact.raw_sample.fingerprint();
     if actual_fingerprint != integrity.sample_fingerprint {
+        // When the source bytes are verified unchanged, a fingerprint change
+        // means the parser now decodes the same file differently (for example
+        // log-amplified $PnE channels are now converted to linear values).
+        // Gates saved against the old values would select different events,
+        // so refuse to load rather than silently reinterpret them.
+        let parser_changed_hint = if integrity.source_stable_hash.is_some() {
+            "; the source file is unchanged, so this workspace was saved by an older \
+             Parallax version that decoded this file differently (e.g. before $PnE \
+             log-amplified channels were linearized). Re-import the sample and redraw \
+             its gates"
+        } else {
+            ""
+        };
         return Err(format!(
-            "workspace sample '{sample_id}' parsed fingerprint changed: expected {:016x}, found {:016x}",
+            "workspace sample '{sample_id}' parsed fingerprint changed: expected {:016x}, found {:016x}{parser_changed_hint}",
             integrity.sample_fingerprint, actual_fingerprint
         ));
     }
@@ -6418,75 +6594,11 @@ fn validate_compensation_matrix_parts(
 }
 
 fn transform_json(transform: &ChannelTransform) -> JsonValue {
-    match transform {
-        ChannelTransform::Linear => {
-            JsonValue::object([("kind", JsonValue::String("linear".to_string()))])
-        }
-        ChannelTransform::SignedLog10 => {
-            JsonValue::object([("kind", JsonValue::String("signed_log10".to_string()))])
-        }
-        ChannelTransform::Asinh { cofactor } => JsonValue::object([
-            ("kind", JsonValue::String("asinh".to_string())),
-            ("cofactor", JsonValue::Number(*cofactor)),
-        ]),
-        ChannelTransform::Biexponential {
-            width_basis,
-            positive_decades,
-            negative_decades,
-        } => JsonValue::object([
-            ("kind", JsonValue::String("biexponential".to_string())),
-            ("width_basis", JsonValue::Number(*width_basis)),
-            ("positive_decades", JsonValue::Number(*positive_decades)),
-            ("negative_decades", JsonValue::Number(*negative_decades)),
-        ]),
-        ChannelTransform::Logicle {
-            decades,
-            linear_width,
-        } => JsonValue::object([
-            ("kind", JsonValue::String("logicle".to_string())),
-            ("decades", JsonValue::Number(*decades)),
-            ("linear_width", JsonValue::Number(*linear_width)),
-        ]),
-    }
+    transform.to_json_value()
 }
 
 fn parse_transform_json(value: &JsonValue) -> Result<ChannelTransform, String> {
-    let kind = required_json_string(value, "kind")?;
-    match kind {
-        "linear" => Ok(ChannelTransform::Linear),
-        "signed_log10" => Ok(ChannelTransform::SignedLog10),
-        "asinh" => Ok(ChannelTransform::Asinh {
-            cofactor: value
-                .get("cofactor")
-                .and_then(JsonValue::as_f64)
-                .unwrap_or(150.0),
-        }),
-        "biexponential" => Ok(ChannelTransform::Biexponential {
-            width_basis: value
-                .get("width_basis")
-                .and_then(JsonValue::as_f64)
-                .unwrap_or(120.0),
-            positive_decades: value
-                .get("positive_decades")
-                .and_then(JsonValue::as_f64)
-                .unwrap_or(4.5),
-            negative_decades: value
-                .get("negative_decades")
-                .and_then(JsonValue::as_f64)
-                .unwrap_or(1.0),
-        }),
-        "logicle" => Ok(ChannelTransform::Logicle {
-            decades: value
-                .get("decades")
-                .and_then(JsonValue::as_f64)
-                .unwrap_or(4.5),
-            linear_width: value
-                .get("linear_width")
-                .and_then(JsonValue::as_f64)
-                .unwrap_or(12.0),
-        }),
-        other => Err(format!("unknown transform kind '{other}'")),
-    }
+    ChannelTransform::from_json_value(value)
 }
 
 fn transform_display_name(transform: &ChannelTransform) -> String {
@@ -6737,12 +6849,22 @@ fn plots_json(
     sample: &SampleFrame,
     state: &WorkspaceState,
     command_log: &CommandLog,
+    profile: &SampleAnalysisProfile,
     plot_specs: &[PlotSpec],
     plot_ranges: &BTreeMap<String, PlotRangeState>,
 ) -> Result<JsonValue, String> {
     let plots = plot_specs
-        .into_iter()
-        .map(|plot| plot_json(sample, state, command_log, plot, plot_ranges.get(&plot.id)))
+        .iter()
+        .map(|plot| {
+            plot_json(
+                sample,
+                state,
+                command_log,
+                profile,
+                plot,
+                plot_ranges.get(&plot.id),
+            )
+        })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(JsonValue::Array(plots))
 }
@@ -6810,6 +6932,7 @@ fn plot_json(
     sample: &SampleFrame,
     state: &WorkspaceState,
     command_log: &CommandLog,
+    profile: &SampleAnalysisProfile,
     plot: &PlotSpec,
     view_range: Option<&PlotRangeState>,
 ) -> Result<JsonValue, String> {
@@ -6817,8 +6940,10 @@ fn plot_json(
     let range = view_range.unwrap_or(&auto_range);
 
     match plot.kind {
-        PlotKind::Scatter => scatter_plot_json(sample, state, command_log, plot, range),
-        PlotKind::Histogram => histogram_plot_json(sample, state, command_log, plot, range),
+        PlotKind::Scatter => scatter_plot_json(sample, state, command_log, profile, plot, range),
+        PlotKind::Histogram => {
+            histogram_plot_json(sample, state, command_log, profile, plot, range)
+        }
     }
 }
 
@@ -6826,6 +6951,7 @@ fn scatter_plot_json(
     sample: &SampleFrame,
     state: &WorkspaceState,
     command_log: &CommandLog,
+    profile: &SampleAnalysisProfile,
     plot: &PlotSpec,
     range: &PlotRangeState,
 ) -> Result<JsonValue, String> {
@@ -6839,7 +6965,7 @@ fn scatter_plot_json(
     let y_index = sample
         .channel_index(y_channel)
         .ok_or_else(|| format!("missing channel '{}'", y_channel))?;
-    let gate_overlays = scatter_gate_overlays(command_log, &plot.x_channel, y_channel)?;
+    let gate_overlays = scatter_gate_overlays(command_log, profile, &plot.x_channel, y_channel)?;
 
     let sampled_indices = sampled_event_indices(sample.event_count(), SCATTER_POINT_LIMIT);
     let point_columns = point_columns_json(sample, x_index, y_index, &sampled_indices);
@@ -7018,73 +7144,164 @@ fn scatter_density_grid_json(
     ])
 }
 
+/// Number of segments each polygon edge is split into when a gate is drawn
+/// under a different transform than the one it is bound to (straight edges in
+/// the gate's space become curves on screen).
+const POLYGON_OUTLINE_STEPS_PER_EDGE: usize = 24;
+
+/// Re-express a gate coordinate from the gate's bound transform space in the
+/// plot's current display space. Legacy unbound gates already live in display
+/// space. Returns `None` if the value cannot be mapped.
+fn gate_value_to_display(
+    bound: Option<&ChannelTransform>,
+    display: &ChannelTransform,
+    value: f64,
+) -> Option<f64> {
+    match bound {
+        None => Some(value),
+        Some(bound) => ChannelTransform::map_between(bound, display, value).ok(),
+    }
+}
+
+fn gate_space_matches_display(
+    bound: Option<&ChannelTransform>,
+    display: &ChannelTransform,
+) -> bool {
+    bound.is_none_or(|bound| bound == display)
+}
+
+fn effective_gate_transform_json(
+    bound: Option<&ChannelTransform>,
+    display: &ChannelTransform,
+) -> JsonValue {
+    bound.unwrap_or(display).to_json_value()
+}
+
 fn scatter_gate_overlays(
     command_log: &CommandLog,
+    profile: &SampleAnalysisProfile,
     x_channel: &str,
     y_channel: &str,
 ) -> Result<Vec<JsonValue>, String> {
+    let display_x = profile.transform_for(x_channel);
+    let display_y = profile.transform_for(y_channel);
     Ok(command_log
         .effective_commands()
         .map_err(|error| error.to_string())?
         .iter()
-        .filter_map(|effective| match &effective.command {
-            Command::RectangleGate {
-                population_id,
-                parent_population,
-                x_channel: gate_x_channel,
-                y_channel: gate_y_channel,
-                x_min,
-                x_max,
-                y_min,
-                y_max,
-                ..
-            } if gate_x_channel == x_channel && gate_y_channel == y_channel => {
-                Some(JsonValue::object([
-                    ("kind", JsonValue::String("rectangle".to_string())),
-                    ("population_id", JsonValue::String(population_id.clone())),
-                    (
-                        "parent_population",
-                        optional_string_json(parent_population.as_ref()),
-                    ),
-                    (
-                        "vertices",
-                        JsonValue::Array(vec![
-                            point_json(*x_min, *y_min),
-                            point_json(*x_max, *y_min),
-                            point_json(*x_max, *y_max),
-                            point_json(*x_min, *y_max),
-                            point_json(*x_min, *y_min),
-                        ]),
-                    ),
-                ]))
-            }
-            Command::PolygonGate {
-                population_id,
-                parent_population,
-                x_channel: gate_x_channel,
-                y_channel: gate_y_channel,
-                vertices,
-                ..
-            } if gate_x_channel == x_channel && gate_y_channel == y_channel => {
-                let mut overlay_vertices = vertices
-                    .iter()
-                    .map(|vertex| point_json(vertex.x, vertex.y))
-                    .collect::<Vec<_>>();
-                if let Some(first) = vertices.first() {
-                    overlay_vertices.push(point_json(first.x, first.y));
+        .filter_map(|effective| {
+            let (bound_x, bound_y) = effective.command.bound_transforms();
+            let to_display = |x: f64, y: f64| -> Option<(f64, f64)> {
+                Some((
+                    gate_value_to_display(bound_x, &display_x, x)?,
+                    gate_value_to_display(bound_y, &display_y, y)?,
+                ))
+            };
+            match &effective.command {
+                Command::RectangleGate {
+                    population_id,
+                    parent_population,
+                    x_channel: gate_x_channel,
+                    y_channel: gate_y_channel,
+                    x_min,
+                    x_max,
+                    y_min,
+                    y_max,
+                    ..
+                } if gate_x_channel == x_channel && gate_y_channel == y_channel => {
+                    // Transforms are monotone, so a rectangle stays a rectangle.
+                    let (x_min, y_min) = to_display(*x_min, *y_min)?;
+                    let (x_max, y_max) = to_display(*x_max, *y_max)?;
+                    Some(JsonValue::object([
+                        ("kind", JsonValue::String("rectangle".to_string())),
+                        ("population_id", JsonValue::String(population_id.clone())),
+                        (
+                            "parent_population",
+                            optional_string_json(parent_population.as_ref()),
+                        ),
+                        (
+                            "vertices",
+                            JsonValue::Array(vec![
+                                point_json(x_min, y_min),
+                                point_json(x_max, y_min),
+                                point_json(x_max, y_max),
+                                point_json(x_min, y_max),
+                                point_json(x_min, y_min),
+                            ]),
+                        ),
+                        (
+                            "x_transform",
+                            effective_gate_transform_json(bound_x, &display_x),
+                        ),
+                        (
+                            "y_transform",
+                            effective_gate_transform_json(bound_y, &display_y),
+                        ),
+                    ]))
                 }
+                Command::PolygonGate {
+                    population_id,
+                    parent_population,
+                    x_channel: gate_x_channel,
+                    y_channel: gate_y_channel,
+                    vertices,
+                    ..
+                } if gate_x_channel == x_channel && gate_y_channel == y_channel => {
+                    let mapped = vertices
+                        .iter()
+                        .map(|vertex| to_display(vertex.x, vertex.y))
+                        .collect::<Option<Vec<_>>>()?;
+                    let mut overlay_vertices = mapped
+                        .iter()
+                        .map(|(x, y)| point_json(*x, *y))
+                        .collect::<Vec<_>>();
+                    if let Some((x, y)) = mapped.first() {
+                        overlay_vertices.push(point_json(*x, *y));
+                    }
 
-                Some(JsonValue::object([
-                    ("kind", JsonValue::String("polygon".to_string())),
-                    ("population_id", JsonValue::String(population_id.clone())),
-                    (
-                        "parent_population",
-                        optional_string_json(parent_population.as_ref()),
-                    ),
-                    ("vertices", JsonValue::Array(overlay_vertices)),
-                ]))
+                    let mut entries = vec![
+                        ("kind", JsonValue::String("polygon".to_string())),
+                        ("population_id", JsonValue::String(population_id.clone())),
+                        (
+                            "parent_population",
+                            optional_string_json(parent_population.as_ref()),
+                        ),
+                        ("vertices", JsonValue::Array(overlay_vertices)),
+                        (
+                            "x_transform",
+                            effective_gate_transform_json(bound_x, &display_x),
+                        ),
+                        (
+                            "y_transform",
+                            effective_gate_transform_json(bound_y, &display_y),
+                        ),
+                    ];
+                    if !(gate_space_matches_display(bound_x, &display_x)
+                        && gate_space_matches_display(bound_y, &display_y))
+                    {
+                        // Densify edges in gate space so the drawn outline
+                        // follows the true (curved) boundary on this display.
+                        let mut outline = Vec::new();
+                        for (index, start) in vertices.iter().enumerate() {
+                            let end = &vertices[(index + 1) % vertices.len()];
+                            for step in 0..POLYGON_OUTLINE_STEPS_PER_EDGE {
+                                let t = step as f64 / POLYGON_OUTLINE_STEPS_PER_EDGE as f64;
+                                let (x, y) = to_display(
+                                    start.x + (end.x - start.x) * t,
+                                    start.y + (end.y - start.y) * t,
+                                )?;
+                                outline.push(point_json(x, y));
+                            }
+                        }
+                        if let Some((x, y)) = mapped.first() {
+                            outline.push(point_json(*x, *y));
+                        }
+                        entries.push(("outline", JsonValue::Array(outline)));
+                    }
+                    Some(JsonValue::object(entries))
+                }
+                _ => None,
             }
-            _ => None,
         })
         .collect())
 }
@@ -7103,6 +7320,7 @@ fn histogram_plot_json(
     sample: &SampleFrame,
     state: &WorkspaceState,
     command_log: &CommandLog,
+    profile: &SampleAnalysisProfile,
     plot: &PlotSpec,
     range: &PlotRangeState,
 ) -> Result<JsonValue, String> {
@@ -7144,7 +7362,11 @@ fn histogram_plot_json(
         ("population_bins", JsonValue::Object(population_bins)),
         (
             "range_overlays",
-            JsonValue::Array(histogram_range_overlays(command_log, &plot.x_channel)?),
+            JsonValue::Array(histogram_range_overlays(
+                command_log,
+                profile,
+                &plot.x_channel,
+            )?),
         ),
         (
             "x_range",
@@ -7165,8 +7387,10 @@ fn histogram_plot_json(
 
 fn histogram_range_overlays(
     command_log: &CommandLog,
+    profile: &SampleAnalysisProfile,
     channel: &str,
 ) -> Result<Vec<JsonValue>, String> {
+    let display = profile.transform_for(channel);
     Ok(command_log
         .effective_commands()
         .map_err(|error| error.to_string())?
@@ -7178,17 +7402,26 @@ fn histogram_range_overlays(
                 channel: gate_channel,
                 min,
                 max,
+                transform,
                 ..
-            } if gate_channel == channel => Some(JsonValue::object([
-                ("kind", JsonValue::String("range".to_string())),
-                ("population_id", JsonValue::String(population_id.clone())),
-                (
-                    "parent_population",
-                    optional_string_json(parent_population.as_ref()),
-                ),
-                ("min", JsonValue::Number(*min)),
-                ("max", JsonValue::Number(*max)),
-            ])),
+            } if gate_channel == channel => {
+                let min = gate_value_to_display(transform.as_ref(), &display, *min)?;
+                let max = gate_value_to_display(transform.as_ref(), &display, *max)?;
+                Some(JsonValue::object([
+                    ("kind", JsonValue::String("range".to_string())),
+                    ("population_id", JsonValue::String(population_id.clone())),
+                    (
+                        "parent_population",
+                        optional_string_json(parent_population.as_ref()),
+                    ),
+                    ("min", JsonValue::Number(min)),
+                    ("max", JsonValue::Number(max)),
+                    (
+                        "transform",
+                        effective_gate_transform_json(transform.as_ref(), &display),
+                    ),
+                ]))
+            }
             _ => None,
         })
         .collect())
@@ -8837,6 +9070,182 @@ mod tests {
                 .and_then(JsonValue::as_u64),
             Some(2)
         );
+
+        let _ = fs::remove_file(sample_path);
+    }
+
+    #[test]
+    fn log_amplified_channels_open_on_a_log_axis() {
+        use flowjoish_core::ChannelTransform;
+        use flowjoish_fcs::{FcsAmplification, FcsChannel};
+
+        let channel = |index: usize, name: &str, decades: f64| FcsChannel {
+            index,
+            short_name: name.to_string(),
+            long_name: None,
+            bits: Some(16),
+            range: Some(1024),
+            amplification: Some(FcsAmplification {
+                decades,
+                zero_offset: 0.0,
+            }),
+            gain: None,
+        };
+        let channels = vec![
+            channel(1, "FSC-H", 0.0),
+            channel(2, "FL1-H", 4.0),
+            channel(3, "FL1-H", 4.0),
+        ];
+        // Sample names are the de-duplicated names from into_sample_frame.
+        let names = vec![
+            "FSC-H".to_string(),
+            "FL1-H".to_string(),
+            "FL1-H#2".to_string(),
+        ];
+
+        let integer = super::default_display_transforms(&channels, 'I', &names);
+        assert_eq!(integer.len(), 2);
+        assert_eq!(integer.get("FL1-H"), Some(&ChannelTransform::SignedLog10));
+        assert_eq!(integer.get("FL1-H#2"), Some(&ChannelTransform::SignedLog10));
+        assert!(!integer.contains_key("FSC-H"));
+
+        // $PnE is ignored for floating-point data, so nothing defaults to log.
+        assert!(super::default_display_transforms(&channels, 'F', &names).is_empty());
+    }
+
+    #[test]
+    fn gates_stay_bound_to_their_drawing_transform_and_stats_stay_linear() {
+        let sample_path = write_temp_test_fcs(
+            "bound-gate-sample",
+            build_test_fcs(
+                vec!["FSC-A", "SSC-A", "FL1"],
+                vec![
+                    vec![10.0, 10.0, 1.0],
+                    vec![20.0, 20.0, 2.0],
+                    vec![30.0, 30.0, 3.0],
+                    vec![80.0, 80.0, 4.0],
+                ],
+                None,
+            ),
+        );
+
+        let mut session = DesktopSession::new().expect("session");
+        let import_payload = JsonValue::Array(vec![JsonValue::String(
+            sample_path.to_string_lossy().to_string(),
+        )])
+        .stringify_canonical();
+        let imported = session.import_fcs_json(&import_payload);
+        assert_eq!(
+            imported.get("status").and_then(JsonValue::as_str),
+            Some("ready")
+        );
+
+        // Drawn while FSC-A/SSC-A are linear: selects FSC 10, 20, 30.
+        let gate = JsonValue::object([
+            ("kind", JsonValue::String("rectangle_gate".to_string())),
+            (
+                "sample_id",
+                JsonValue::String("bound-gate-sample".to_string()),
+            ),
+            ("population_id", JsonValue::String("small".to_string())),
+            ("parent_population", JsonValue::Null),
+            ("x_channel", JsonValue::String("FSC-A".to_string())),
+            ("y_channel", JsonValue::String("SSC-A".to_string())),
+            ("x_min", JsonValue::Number(0.0)),
+            ("x_max", JsonValue::Number(35.0)),
+            ("y_min", JsonValue::Number(0.0)),
+            ("y_max", JsonValue::Number(35.0)),
+        ])
+        .stringify_canonical();
+        let gated = session.dispatch_json(&gate);
+        assert_eq!(
+            gated.get("status").and_then(JsonValue::as_str),
+            Some("ready")
+        );
+        let matched = |snapshot: &JsonValue| {
+            snapshot
+                .get("population_stats")
+                .and_then(|value| value.get("small"))
+                .and_then(|value| value.get("matched_events"))
+                .and_then(JsonValue::as_u64)
+        };
+        assert_eq!(matched(&gated), Some(3));
+
+        let transform_payload = JsonValue::object([
+            (
+                "kind",
+                JsonValue::String("set_channel_transform".to_string()),
+            ),
+            (
+                "sample_id",
+                JsonValue::String("bound-gate-sample".to_string()),
+            ),
+            ("channel", JsonValue::String("FSC-A".to_string())),
+            (
+                "transform",
+                JsonValue::object([("kind", JsonValue::String("signed_log10".to_string()))]),
+            ),
+        ])
+        .stringify_canonical();
+        let transformed = session.dispatch_json(&transform_payload);
+        assert_eq!(
+            transformed.get("status").and_then(JsonValue::as_str),
+            Some("ready")
+        );
+        // Previously the [0, 35] bounds were reinterpreted in log space and
+        // selected all four events.
+        assert_eq!(matched(&transformed), Some(3));
+
+        // The overlay is re-expressed in the new display space for drawing.
+        let overlay = transformed
+            .get("plots")
+            .and_then(JsonValue::as_array)
+            .and_then(|plots| {
+                plots.iter().find_map(|plot| {
+                    plot.get("gate_overlays")
+                        .and_then(JsonValue::as_array)
+                        .and_then(|overlays| {
+                            overlays.iter().find(|overlay| {
+                                overlay.get("population_id").and_then(JsonValue::as_str)
+                                    == Some("small")
+                            })
+                        })
+                })
+            })
+            .expect("overlay for bound gate");
+        let xs = overlay
+            .get("vertices")
+            .and_then(JsonValue::as_array)
+            .expect("vertices")
+            .iter()
+            .map(|vertex| vertex.get("x").and_then(JsonValue::as_f64).expect("x"))
+            .collect::<Vec<_>>();
+        let x_max = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let x_min = xs.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!((x_max - 36.0f64.log10()).abs() < 1e-9, "x_max {x_max}");
+        assert!(x_min.abs() < 1e-12, "x_min {x_min}");
+        assert_eq!(
+            overlay
+                .get("x_transform")
+                .and_then(|value| value.get("kind"))
+                .and_then(JsonValue::as_str),
+            Some("linear")
+        );
+
+        // Statistics are reported on the linear (compensated) scale.
+        let fsc_median = transformed
+            .get("population_stats")
+            .and_then(|value| value.get("small"))
+            .and_then(|value| value.get("channel_stats"))
+            .and_then(JsonValue::as_array)
+            .and_then(|channels| {
+                channels
+                    .iter()
+                    .find(|entry| entry.get("channel").and_then(JsonValue::as_str) == Some("FSC-A"))
+            })
+            .and_then(|entry| entry.get("median"))
+            .and_then(JsonValue::as_f64);
+        assert_eq!(fsc_median, Some(20.0));
 
         let _ = fs::remove_file(sample_path);
     }

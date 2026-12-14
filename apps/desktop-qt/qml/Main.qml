@@ -11,6 +11,8 @@ ApplicationWindow {
     title: "Parallax"
     color: "#efe7d7"
 
+    // Controls take ~180 px of each plot card; this leaves ~260 px for the plot.
+    property int plotCardMinimumHeight: 440
     property var plotA: desktopController.plots.length > 0 ? desktopController.plots[0] : ({})
     property var plotB: desktopController.plots.length > 1 ? desktopController.plots[1] : ({})
     property var plotC: desktopController.plots.length > 2 ? desktopController.plots[2] : ({})
@@ -476,6 +478,9 @@ ApplicationWindow {
                 ScrollView {
                     anchors.fill: parent
                     anchors.margins: 20
+                    // Without clipping, scrolled sidebar content paints over
+                    // the masthead above it.
+                    clip: true
 
                     Column {
                         width: parent.width
@@ -2239,927 +2244,968 @@ ApplicationWindow {
                 }
             }
 
-            ColumnLayout {
+            // The three plot cards keep a usable minimum height; when the window
+            // is too short for all of them the column scrolls instead of
+            // collapsing the plots into thin strips. The Flickable is not
+            // interactive so mouse drags always reach the plot items (gate
+            // drawing, editing, panning); the wheel and scrollbar scroll it.
+            Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                spacing: 18
 
-                Rectangle {
-                    id: plotACard
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 1
-                    Layout.fillHeight: true
-                    radius: 22
-                    color: "#fffaf1"
-                    border.width: 1
-                    border.color: "#dcc8a0"
+                Flickable {
+                    id: plotScroll
+                    anchors.fill: parent
+                    clip: true
+                    interactive: false
+                    contentWidth: width
+                    contentHeight: plotColumn.height
+                    boundsBehavior: Flickable.StopAtBounds
+
+                    ScrollBar.vertical: ScrollBar {
+                        policy: plotScroll.contentHeight > plotScroll.height + 1
+                                ? ScrollBar.AlwaysOn
+                                : ScrollBar.AlwaysOff
+                    }
 
                     ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 18
-                        spacing: 10
+                        id: plotColumn
+                        width: plotScroll.width
+                        height: Math.max(plotScroll.height, implicitHeight)
+                        spacing: 18
 
-                        RowLayout {
+                        Rectangle {
+                            id: plotACard
                             Layout.fillWidth: true
+                            Layout.preferredHeight: 1
+                            Layout.minimumHeight: window.plotCardMinimumHeight
+                            Layout.fillHeight: true
+                            radius: 22
+                            color: "#fffaf1"
+                            border.width: 1
+                            border.color: "#dcc8a0"
 
-                            Text {
-                                text: plotA.title || "Plot A"
-                                color: "#2e2216"
-                                font.pixelSize: 22
-                                font.weight: Font.DemiBold
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 18
+                                spacing: 10
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+
+                                    Text {
+                                        text: plotA.title || "Plot A"
+                                        color: "#2e2216"
+                                        font.pixelSize: 22
+                                        font.weight: Font.DemiBold
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+
+                                    Text {
+                                        text: "Highlighted " + (plotA.highlight_count || 0)
+                                        color: "#6d5941"
+                                        font.pixelSize: 14
+                                    }
+                                }
+
+                                Text {
+                                    text: window.plotAxisLabel(plotA)
+                                    color: "#6d5941"
+                                    font.pixelSize: 14
+                                }
+
+                                // Flow (not RowLayout) so the buttons wrap instead of forcing the
+                                // card wider than the plot column on narrower windows.
+                                Flow {
+                                    Layout.fillWidth: true
+                                    visible: !window.figureExportInProgress
+                                    spacing: 8
+
+                                    Button {
+                                        text: "Auto"
+                                        onClicked: desktopController.resetPlotView(plotA.id || "")
+                                    }
+
+                                    Button {
+                                        text: "Focus"
+                                        onClicked: desktopController.focusPlotOnSelectedPopulation(plotA.id || "")
+                                    }
+
+                                    Button {
+                                        text: "Quadrants"
+                                        enabled: (plotA.kind || "scatter") !== "histogram"
+                                        onClicked: desktopController.createQuadrantGatesForPlot(plotA.id || "")
+                                    }
+
+                                    Button {
+                                        text: "Low Gate"
+                                        enabled: (plotA.kind || "") === "histogram"
+                                        onClicked: desktopController.createHistogramLowGateForPlot(plotA.id || "")
+                                    }
+
+                                    Button {
+                                        text: "High Gate"
+                                        enabled: (plotA.kind || "") === "histogram"
+                                        onClicked: desktopController.createHistogramHighGateForPlot(plotA.id || "")
+                                    }
+
+                                    Button {
+                                        text: "Zoom In"
+                                        onClicked: desktopController.scalePlotView(plotA.id || "", 0.7)
+                                    }
+
+                                    Button {
+                                        text: "Zoom Out"
+                                        onClicked: desktopController.scalePlotView(plotA.id || "", 1.4)
+                                    }
+
+                                    Button {
+                                        text: "View Fields"
+                                        checkable: true
+                                        checked: window.showPlotViewEditors
+                                        onClicked: window.showPlotViewEditors = checked
+                                    }
+
+                                    Button {
+                                        text: "Export PNG"
+                                        enabled: !window.figureExportInProgress
+                                        onClicked: window.exportPlotCard(plotACard, plotA, "png")
+                                    }
+
+                                    Button {
+                                        text: "Export PDF"
+                                        enabled: !window.figureExportInProgress
+                                        onClicked: window.exportPlotCard(plotACard, plotA, "pdf")
+                                    }
+                                }
+
+                                Text {
+                                    visible: !window.figureExportInProgress
+                                    text: "View: " + (plotA.view_summary || "Auto extents")
+                                    color: "#8b6a3c"
+                                    font.pixelSize: 13
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    visible: window.showPlotViewEditors && !window.figureExportInProgress
+                                    spacing: 8
+
+                                    Text {
+                                        text: "View"
+                                        color: "#6d5941"
+                                        font.pixelSize: 13
+                                    }
+
+                                    TextField {
+                                        id: plotAViewXMinField
+                                        Layout.preferredWidth: 82
+                                        text: window.plotRangeBoundText(plotA, "x_range", "min")
+                                        placeholderText: "x min"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: plotAViewXMaxField
+                                        Layout.preferredWidth: 82
+                                        text: window.plotRangeBoundText(plotA, "x_range", "max")
+                                        placeholderText: "x max"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: plotAViewYMinField
+                                        Layout.preferredWidth: 82
+                                        text: window.plotRangeBoundText(plotA, "y_range", "min")
+                                        placeholderText: "y min"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: plotAViewYMaxField
+                                        Layout.preferredWidth: 82
+                                        text: window.plotRangeBoundText(plotA, "y_range", "max")
+                                        placeholderText: "y max"
+                                        selectByMouse: true
+                                    }
+
+                                    Button {
+                                        text: "Set View"
+                                        onClicked: window.commitPlotViewRange(
+                                                       plotA,
+                                                       plotAViewXMinField.text,
+                                                       plotAViewXMaxField.text,
+                                                       plotAViewYMinField.text,
+                                                       plotAViewYMaxField.text)
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+                                }
+
+                                Text {
+                                    visible: !window.figureExportInProgress
+                                    text: window.plotHelperText(plotA)
+                                    color: "#8b6a3c"
+                                    font.pixelSize: 13
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    visible: (plotA.kind || "") === "histogram"
+                                             && !window.figureExportInProgress
+                                    spacing: 8
+
+                                    Text {
+                                        text: "Exact range"
+                                        color: "#6d5941"
+                                        font.pixelSize: 13
+                                    }
+
+                                    TextField {
+                                        id: plotARangeMinField
+                                        Layout.preferredWidth: 100
+                                        text: window.plotRangeBoundText(plotA, "min")
+                                        placeholderText: "Min"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: plotARangeMaxField
+                                        Layout.preferredWidth: 100
+                                        text: window.plotRangeBoundText(plotA, "max")
+                                        placeholderText: "Max"
+                                        selectByMouse: true
+                                    }
+
+                                    Button {
+                                        text: "Apply Range"
+                                        onClicked: window.commitNumericHistogramRange(
+                                                       plotA,
+                                                       plotARangeMinField.text,
+                                                       plotARangeMaxField.text)
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    radius: 18
+                                    color: "#f2eadc"
+                                    border.width: 1
+                                    border.color: "#d3c2a0"
+
+                                    ScatterPlotItem {
+                                        anchors.fill: parent
+                                        anchors.margins: 10
+                                        visible: (plotA.kind || "scatter") !== "histogram"
+                                        pointColumns: plotA.point_columns || ({})
+                                        highlightPointColumns: plotA.highlight_point_columns || ({})
+                                        densityGrid: plotA.density_grid || ({})
+                                        gateOverlays: plotA.gate_overlays || []
+                                        selectedPopulationKey: desktopController.selectedPopulationKey
+                                        xMin: plotA.x_range ? plotA.x_range.min : 0
+                                        xMax: plotA.x_range ? plotA.x_range.max : 1
+                                        yMin: plotA.y_range ? plotA.y_range.min : 0
+                                        yMax: plotA.y_range ? plotA.y_range.max : 1
+                                        interactionMode: window.activeGateTool
+                                        onRectangleGateDrawn: function (xMin, xMax, yMin, yMax) {
+                                            desktopController.createRectangleGateForPlot(
+                                                        plotA.id || "",
+                                                        xMin,
+                                                        xMax,
+                                                        yMin,
+                                                        yMax)
+                                        }
+                                        onRectangleGateEdited: function (populationId, xMin, xMax, yMin, yMax) {
+                                            desktopController.updateRectangleGate(
+                                                        populationId,
+                                                        xMin,
+                                                        xMax,
+                                                        yMin,
+                                                        yMax)
+                                        }
+                                        onPolygonGateDrawn: function (vertices) {
+                                            desktopController.createPolygonGateForPlot(
+                                                        plotA.id || "",
+                                                        vertices)
+                                        }
+                                        onPolygonGateEdited: function (populationId, vertices) {
+                                            desktopController.updatePolygonGate(
+                                                        populationId,
+                                                        vertices)
+                                        }
+                                        onPlotPanned: function (xDelta, yDelta) {
+                                            desktopController.panPlotView(
+                                                        plotA.id || "",
+                                                        xDelta,
+                                                        yDelta)
+                                        }
+                                    }
+
+                                    HistogramPlotItem {
+                                        anchors.fill: parent
+                                        anchors.margins: 10
+                                        visible: (plotA.kind || "") === "histogram"
+                                        allBins: plotA.all_bins || []
+                                        highlightBins: plotA.highlight_bins || []
+                                        rangeOverlays: plotA.range_overlays || []
+                                        selectedPopulationKey: desktopController.selectedPopulationKey
+                                        xMin: plotA.x_range ? plotA.x_range.min : 0
+                                        xMax: plotA.x_range ? plotA.x_range.max : 1
+                                        yMin: plotA.y_range ? plotA.y_range.min : 0
+                                        yMax: plotA.y_range ? plotA.y_range.max : 1
+                                        interactionMode: window.activeGateTool
+                                        onRangeGateDrawn: function (min, max) {
+                                            desktopController.createHistogramRangeGateForPlot(
+                                                        plotA.id || "",
+                                                        min,
+                                                        max)
+                                        }
+                                        onRangeGateEdited: function (populationId, min, max) {
+                                            desktopController.updateRangeGate(
+                                                        populationId,
+                                                        min,
+                                                        max)
+                                        }
+                                        onPlotPanned: function (xDelta) {
+                                            desktopController.panPlotView(
+                                                        plotA.id || "",
+                                                        xDelta,
+                                                        0)
+                                        }
+                                    }
+                                }
                             }
-
-                            Item { Layout.fillWidth: true }
-
-                            Text {
-                                text: "Highlighted " + (plotA.highlight_count || 0)
-                                color: "#6d5941"
-                                font.pixelSize: 14
-                            }
-                        }
-
-                        Text {
-                            text: window.plotAxisLabel(plotA)
-                            color: "#6d5941"
-                            font.pixelSize: 14
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            visible: !window.figureExportInProgress
-                            spacing: 8
-
-                            Button {
-                                text: "Auto"
-                                onClicked: desktopController.resetPlotView(plotA.id || "")
-                            }
-
-                            Button {
-                                text: "Focus"
-                                onClicked: desktopController.focusPlotOnSelectedPopulation(plotA.id || "")
-                            }
-
-                            Button {
-                                text: "Quadrants"
-                                enabled: (plotA.kind || "scatter") !== "histogram"
-                                onClicked: desktopController.createQuadrantGatesForPlot(plotA.id || "")
-                            }
-
-                            Button {
-                                text: "Low Gate"
-                                enabled: (plotA.kind || "") === "histogram"
-                                onClicked: desktopController.createHistogramLowGateForPlot(plotA.id || "")
-                            }
-
-                            Button {
-                                text: "High Gate"
-                                enabled: (plotA.kind || "") === "histogram"
-                                onClicked: desktopController.createHistogramHighGateForPlot(plotA.id || "")
-                            }
-
-                            Button {
-                                text: "Zoom In"
-                                onClicked: desktopController.scalePlotView(plotA.id || "", 0.7)
-                            }
-
-                            Button {
-                                text: "Zoom Out"
-                                onClicked: desktopController.scalePlotView(plotA.id || "", 1.4)
-                            }
-
-                            Button {
-                                text: "View Fields"
-                                checkable: true
-                                checked: window.showPlotViewEditors
-                                onClicked: window.showPlotViewEditors = checked
-                            }
-
-                            Button {
-                                text: "Export PNG"
-                                enabled: !window.figureExportInProgress
-                                onClicked: window.exportPlotCard(plotACard, plotA, "png")
-                            }
-
-                            Button {
-                                text: "Export PDF"
-                                enabled: !window.figureExportInProgress
-                                onClicked: window.exportPlotCard(plotACard, plotA, "pdf")
-                            }
-
-                            Item { Layout.fillWidth: true }
-                        }
-
-                        Text {
-                            visible: !window.figureExportInProgress
-                            text: "View: " + (plotA.view_summary || "Auto extents")
-                            color: "#8b6a3c"
-                            font.pixelSize: 13
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            visible: window.showPlotViewEditors && !window.figureExportInProgress
-                            spacing: 8
-
-                            Text {
-                                text: "View"
-                                color: "#6d5941"
-                                font.pixelSize: 13
-                            }
-
-                            TextField {
-                                id: plotAViewXMinField
-                                Layout.preferredWidth: 82
-                                text: window.plotRangeBoundText(plotA, "x_range", "min")
-                                placeholderText: "x min"
-                                selectByMouse: true
-                            }
-
-                            TextField {
-                                id: plotAViewXMaxField
-                                Layout.preferredWidth: 82
-                                text: window.plotRangeBoundText(plotA, "x_range", "max")
-                                placeholderText: "x max"
-                                selectByMouse: true
-                            }
-
-                            TextField {
-                                id: plotAViewYMinField
-                                Layout.preferredWidth: 82
-                                text: window.plotRangeBoundText(plotA, "y_range", "min")
-                                placeholderText: "y min"
-                                selectByMouse: true
-                            }
-
-                            TextField {
-                                id: plotAViewYMaxField
-                                Layout.preferredWidth: 82
-                                text: window.plotRangeBoundText(plotA, "y_range", "max")
-                                placeholderText: "y max"
-                                selectByMouse: true
-                            }
-
-                            Button {
-                                text: "Set View"
-                                onClicked: window.commitPlotViewRange(
-                                               plotA,
-                                               plotAViewXMinField.text,
-                                               plotAViewXMaxField.text,
-                                               plotAViewYMinField.text,
-                                               plotAViewYMaxField.text)
-                            }
-
-                            Item { Layout.fillWidth: true }
-                        }
-
-                        Text {
-                            visible: !window.figureExportInProgress
-                            text: window.plotHelperText(plotA)
-                            color: "#8b6a3c"
-                            font.pixelSize: 13
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            visible: (plotA.kind || "") === "histogram"
-                                     && !window.figureExportInProgress
-                            spacing: 8
-
-                            Text {
-                                text: "Exact range"
-                                color: "#6d5941"
-                                font.pixelSize: 13
-                            }
-
-                            TextField {
-                                id: plotARangeMinField
-                                Layout.preferredWidth: 100
-                                text: window.plotRangeBoundText(plotA, "min")
-                                placeholderText: "Min"
-                                selectByMouse: true
-                            }
-
-                            TextField {
-                                id: plotARangeMaxField
-                                Layout.preferredWidth: 100
-                                text: window.plotRangeBoundText(plotA, "max")
-                                placeholderText: "Max"
-                                selectByMouse: true
-                            }
-
-                            Button {
-                                text: "Apply Range"
-                                onClicked: window.commitNumericHistogramRange(
-                                               plotA,
-                                               plotARangeMinField.text,
-                                               plotARangeMaxField.text)
-                            }
-
-                            Item { Layout.fillWidth: true }
                         }
 
                         Rectangle {
+                            id: plotBCard
                             Layout.fillWidth: true
+                            Layout.preferredHeight: 1
+                            Layout.minimumHeight: window.plotCardMinimumHeight
                             Layout.fillHeight: true
-                            radius: 18
-                            color: "#f2eadc"
+                            radius: 22
+                            color: "#fffaf1"
                             border.width: 1
-                            border.color: "#d3c2a0"
+                            border.color: "#dcc8a0"
 
-                            ScatterPlotItem {
+                            ColumnLayout {
                                 anchors.fill: parent
-                                anchors.margins: 10
-                                visible: (plotA.kind || "scatter") !== "histogram"
-                                pointColumns: plotA.point_columns || ({})
-                                highlightPointColumns: plotA.highlight_point_columns || ({})
-                                densityGrid: plotA.density_grid || ({})
-                                gateOverlays: plotA.gate_overlays || []
-                                selectedPopulationKey: desktopController.selectedPopulationKey
-                                xMin: plotA.x_range ? plotA.x_range.min : 0
-                                xMax: plotA.x_range ? plotA.x_range.max : 1
-                                yMin: plotA.y_range ? plotA.y_range.min : 0
-                                yMax: plotA.y_range ? plotA.y_range.max : 1
-                                interactionMode: window.activeGateTool
-                                onRectangleGateDrawn: function (xMin, xMax, yMin, yMax) {
-                                    desktopController.createRectangleGateForPlot(
-                                                plotA.id || "",
-                                                xMin,
-                                                xMax,
-                                                yMin,
-                                                yMax)
+                                anchors.margins: 18
+                                spacing: 10
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+
+                                    Text {
+                                        text: plotB.title || "Plot B"
+                                        color: "#2e2216"
+                                        font.pixelSize: 22
+                                        font.weight: Font.DemiBold
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+
+                                    Text {
+                                        text: "Highlighted " + (plotB.highlight_count || 0)
+                                        color: "#6d5941"
+                                        font.pixelSize: 14
+                                    }
                                 }
-                                onRectangleGateEdited: function (populationId, xMin, xMax, yMin, yMax) {
-                                    desktopController.updateRectangleGate(
-                                                populationId,
-                                                xMin,
-                                                xMax,
-                                                yMin,
-                                                yMax)
+
+                                Text {
+                                    text: window.plotAxisLabel(plotB)
+                                    color: "#6d5941"
+                                    font.pixelSize: 14
                                 }
-                                onPolygonGateDrawn: function (vertices) {
-                                    desktopController.createPolygonGateForPlot(
-                                                plotA.id || "",
-                                                vertices)
+
+                                // Flow (not RowLayout) so the buttons wrap instead of forcing the
+                                // card wider than the plot column on narrower windows.
+                                Flow {
+                                    Layout.fillWidth: true
+                                    visible: !window.figureExportInProgress
+                                    spacing: 8
+
+                                    Button {
+                                        text: "Auto"
+                                        onClicked: desktopController.resetPlotView(plotB.id || "")
+                                    }
+
+                                    Button {
+                                        text: "Focus"
+                                        onClicked: desktopController.focusPlotOnSelectedPopulation(plotB.id || "")
+                                    }
+
+                                    Button {
+                                        text: "Quadrants"
+                                        enabled: (plotB.kind || "scatter") !== "histogram"
+                                        onClicked: desktopController.createQuadrantGatesForPlot(plotB.id || "")
+                                    }
+
+                                    Button {
+                                        text: "Low Gate"
+                                        enabled: (plotB.kind || "") === "histogram"
+                                        onClicked: desktopController.createHistogramLowGateForPlot(plotB.id || "")
+                                    }
+
+                                    Button {
+                                        text: "High Gate"
+                                        enabled: (plotB.kind || "") === "histogram"
+                                        onClicked: desktopController.createHistogramHighGateForPlot(plotB.id || "")
+                                    }
+
+                                    Button {
+                                        text: "Zoom In"
+                                        onClicked: desktopController.scalePlotView(plotB.id || "", 0.7)
+                                    }
+
+                                    Button {
+                                        text: "Zoom Out"
+                                        onClicked: desktopController.scalePlotView(plotB.id || "", 1.4)
+                                    }
+
+                                    Button {
+                                        text: "View Fields"
+                                        checkable: true
+                                        checked: window.showPlotViewEditors
+                                        onClicked: window.showPlotViewEditors = checked
+                                    }
+
+                                    Button {
+                                        text: "Export PNG"
+                                        enabled: !window.figureExportInProgress
+                                        onClicked: window.exportPlotCard(plotBCard, plotB, "png")
+                                    }
+
+                                    Button {
+                                        text: "Export PDF"
+                                        enabled: !window.figureExportInProgress
+                                        onClicked: window.exportPlotCard(plotBCard, plotB, "pdf")
+                                    }
                                 }
-                                onPolygonGateEdited: function (populationId, vertices) {
-                                    desktopController.updatePolygonGate(
-                                                populationId,
-                                                vertices)
+
+                                Text {
+                                    visible: !window.figureExportInProgress
+                                    text: "View: " + (plotB.view_summary || "Auto extents")
+                                    color: "#8b6a3c"
+                                    font.pixelSize: 13
                                 }
-                                onPlotPanned: function (xDelta, yDelta) {
-                                    desktopController.panPlotView(
-                                                plotA.id || "",
-                                                xDelta,
-                                                yDelta)
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    visible: window.showPlotViewEditors && !window.figureExportInProgress
+                                    spacing: 8
+
+                                    Text {
+                                        text: "View"
+                                        color: "#6d5941"
+                                        font.pixelSize: 13
+                                    }
+
+                                    TextField {
+                                        id: plotBViewXMinField
+                                        Layout.preferredWidth: 82
+                                        text: window.plotRangeBoundText(plotB, "x_range", "min")
+                                        placeholderText: "x min"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: plotBViewXMaxField
+                                        Layout.preferredWidth: 82
+                                        text: window.plotRangeBoundText(plotB, "x_range", "max")
+                                        placeholderText: "x max"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: plotBViewYMinField
+                                        Layout.preferredWidth: 82
+                                        text: window.plotRangeBoundText(plotB, "y_range", "min")
+                                        placeholderText: "y min"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: plotBViewYMaxField
+                                        Layout.preferredWidth: 82
+                                        text: window.plotRangeBoundText(plotB, "y_range", "max")
+                                        placeholderText: "y max"
+                                        selectByMouse: true
+                                    }
+
+                                    Button {
+                                        text: "Set View"
+                                        onClicked: window.commitPlotViewRange(
+                                                       plotB,
+                                                       plotBViewXMinField.text,
+                                                       plotBViewXMaxField.text,
+                                                       plotBViewYMinField.text,
+                                                       plotBViewYMaxField.text)
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+                                }
+
+                                Text {
+                                    visible: !window.figureExportInProgress
+                                    text: window.plotHelperText(plotB)
+                                    color: "#8b6a3c"
+                                    font.pixelSize: 13
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    visible: (plotB.kind || "") === "histogram"
+                                             && !window.figureExportInProgress
+                                    spacing: 8
+
+                                    Text {
+                                        text: "Exact range"
+                                        color: "#6d5941"
+                                        font.pixelSize: 13
+                                    }
+
+                                    TextField {
+                                        id: plotBRangeMinField
+                                        Layout.preferredWidth: 100
+                                        text: window.plotRangeBoundText(plotB, "min")
+                                        placeholderText: "Min"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: plotBRangeMaxField
+                                        Layout.preferredWidth: 100
+                                        text: window.plotRangeBoundText(plotB, "max")
+                                        placeholderText: "Max"
+                                        selectByMouse: true
+                                    }
+
+                                    Button {
+                                        text: "Apply Range"
+                                        onClicked: window.commitNumericHistogramRange(
+                                                       plotB,
+                                                       plotBRangeMinField.text,
+                                                       plotBRangeMaxField.text)
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    radius: 18
+                                    color: "#f2eadc"
+                                    border.width: 1
+                                    border.color: "#d3c2a0"
+
+                                    ScatterPlotItem {
+                                        anchors.fill: parent
+                                        anchors.margins: 10
+                                        visible: (plotB.kind || "scatter") !== "histogram"
+                                        pointColumns: plotB.point_columns || ({})
+                                        highlightPointColumns: plotB.highlight_point_columns || ({})
+                                        densityGrid: plotB.density_grid || ({})
+                                        gateOverlays: plotB.gate_overlays || []
+                                        selectedPopulationKey: desktopController.selectedPopulationKey
+                                        xMin: plotB.x_range ? plotB.x_range.min : 0
+                                        xMax: plotB.x_range ? plotB.x_range.max : 1
+                                        yMin: plotB.y_range ? plotB.y_range.min : 0
+                                        yMax: plotB.y_range ? plotB.y_range.max : 1
+                                        interactionMode: window.activeGateTool
+                                        onRectangleGateDrawn: function (xMin, xMax, yMin, yMax) {
+                                            desktopController.createRectangleGateForPlot(
+                                                        plotB.id || "",
+                                                        xMin,
+                                                        xMax,
+                                                        yMin,
+                                                        yMax)
+                                        }
+                                        onRectangleGateEdited: function (populationId, xMin, xMax, yMin, yMax) {
+                                            desktopController.updateRectangleGate(
+                                                        populationId,
+                                                        xMin,
+                                                        xMax,
+                                                        yMin,
+                                                        yMax)
+                                        }
+                                        onPolygonGateDrawn: function (vertices) {
+                                            desktopController.createPolygonGateForPlot(
+                                                        plotB.id || "",
+                                                        vertices)
+                                        }
+                                        onPolygonGateEdited: function (populationId, vertices) {
+                                            desktopController.updatePolygonGate(
+                                                        populationId,
+                                                        vertices)
+                                        }
+                                        onPlotPanned: function (xDelta, yDelta) {
+                                            desktopController.panPlotView(
+                                                        plotB.id || "",
+                                                        xDelta,
+                                                        yDelta)
+                                        }
+                                    }
+
+                                    HistogramPlotItem {
+                                        anchors.fill: parent
+                                        anchors.margins: 10
+                                        visible: (plotB.kind || "") === "histogram"
+                                        allBins: plotB.all_bins || []
+                                        highlightBins: plotB.highlight_bins || []
+                                        rangeOverlays: plotB.range_overlays || []
+                                        selectedPopulationKey: desktopController.selectedPopulationKey
+                                        xMin: plotB.x_range ? plotB.x_range.min : 0
+                                        xMax: plotB.x_range ? plotB.x_range.max : 1
+                                        yMin: plotB.y_range ? plotB.y_range.min : 0
+                                        yMax: plotB.y_range ? plotB.y_range.max : 1
+                                        interactionMode: window.activeGateTool
+                                        onRangeGateDrawn: function (min, max) {
+                                            desktopController.createHistogramRangeGateForPlot(
+                                                        plotB.id || "",
+                                                        min,
+                                                        max)
+                                        }
+                                        onRangeGateEdited: function (populationId, min, max) {
+                                            desktopController.updateRangeGate(
+                                                        populationId,
+                                                        min,
+                                                        max)
+                                        }
+                                        onPlotPanned: function (xDelta) {
+                                            desktopController.panPlotView(
+                                                        plotB.id || "",
+                                                        xDelta,
+                                                        0)
+                                        }
+                                    }
                                 }
                             }
+                        }
 
-                            HistogramPlotItem {
+                        Rectangle {
+                            id: plotCCard
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 1
+                            Layout.minimumHeight: window.plotCardMinimumHeight
+                            Layout.fillHeight: true
+                            visible: !!(plotC.id || "")
+                            radius: 22
+                            color: "#fffaf1"
+                            border.width: 1
+                            border.color: "#dcc8a0"
+
+                            ColumnLayout {
                                 anchors.fill: parent
-                                anchors.margins: 10
-                                visible: (plotA.kind || "") === "histogram"
-                                allBins: plotA.all_bins || []
-                                highlightBins: plotA.highlight_bins || []
-                                rangeOverlays: plotA.range_overlays || []
-                                selectedPopulationKey: desktopController.selectedPopulationKey
-                                xMin: plotA.x_range ? plotA.x_range.min : 0
-                                xMax: plotA.x_range ? plotA.x_range.max : 1
-                                yMin: plotA.y_range ? plotA.y_range.min : 0
-                                yMax: plotA.y_range ? plotA.y_range.max : 1
-                                interactionMode: window.activeGateTool
-                                onRangeGateDrawn: function (min, max) {
-                                    desktopController.createHistogramRangeGateForPlot(
-                                                plotA.id || "",
-                                                min,
-                                                max)
+                                anchors.margins: 18
+                                spacing: 10
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+
+                                    Text {
+                                        text: plotC.title || "Plot C"
+                                        color: "#2e2216"
+                                        font.pixelSize: 22
+                                        font.weight: Font.DemiBold
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+
+                                    Text {
+                                        text: "Highlighted " + (plotC.highlight_count || 0)
+                                        color: "#6d5941"
+                                        font.pixelSize: 14
+                                    }
                                 }
-                                onRangeGateEdited: function (populationId, min, max) {
-                                    desktopController.updateRangeGate(
-                                                populationId,
-                                                min,
-                                                max)
+
+                                Text {
+                                    text: window.plotAxisLabel(plotC)
+                                    color: "#6d5941"
+                                    font.pixelSize: 14
                                 }
-                                onPlotPanned: function (xDelta) {
-                                    desktopController.panPlotView(
-                                                plotA.id || "",
-                                                xDelta,
-                                                0)
+
+                                // Flow (not RowLayout) so the buttons wrap instead of forcing the
+                                // card wider than the plot column on narrower windows.
+                                Flow {
+                                    Layout.fillWidth: true
+                                    visible: !window.figureExportInProgress
+                                    spacing: 8
+
+                                    Button {
+                                        text: "Auto"
+                                        onClicked: desktopController.resetPlotView(plotC.id || "")
+                                    }
+
+                                    Button {
+                                        text: "Focus"
+                                        onClicked: desktopController.focusPlotOnSelectedPopulation(plotC.id || "")
+                                    }
+
+                                    Button {
+                                        text: "Quadrants"
+                                        enabled: (plotC.kind || "scatter") !== "histogram"
+                                        onClicked: desktopController.createQuadrantGatesForPlot(plotC.id || "")
+                                    }
+
+                                    Button {
+                                        text: "Low Gate"
+                                        enabled: (plotC.kind || "") === "histogram"
+                                        onClicked: desktopController.createHistogramLowGateForPlot(plotC.id || "")
+                                    }
+
+                                    Button {
+                                        text: "High Gate"
+                                        enabled: (plotC.kind || "") === "histogram"
+                                        onClicked: desktopController.createHistogramHighGateForPlot(plotC.id || "")
+                                    }
+
+                                    Button {
+                                        text: "Zoom In"
+                                        onClicked: desktopController.scalePlotView(plotC.id || "", 0.7)
+                                    }
+
+                                    Button {
+                                        text: "Zoom Out"
+                                        onClicked: desktopController.scalePlotView(plotC.id || "", 1.4)
+                                    }
+
+                                    Button {
+                                        text: "View Fields"
+                                        checkable: true
+                                        checked: window.showPlotViewEditors
+                                        onClicked: window.showPlotViewEditors = checked
+                                    }
+
+                                    Button {
+                                        text: "Export PNG"
+                                        enabled: !window.figureExportInProgress
+                                        onClicked: window.exportPlotCard(plotCCard, plotC, "png")
+                                    }
+
+                                    Button {
+                                        text: "Export PDF"
+                                        enabled: !window.figureExportInProgress
+                                        onClicked: window.exportPlotCard(plotCCard, plotC, "pdf")
+                                    }
+                                }
+
+                                Text {
+                                    visible: !window.figureExportInProgress
+                                    text: "View: " + (plotC.view_summary || "Auto extents")
+                                    color: "#8b6a3c"
+                                    font.pixelSize: 13
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    visible: window.showPlotViewEditors && !window.figureExportInProgress
+                                    spacing: 8
+
+                                    Text {
+                                        text: "View"
+                                        color: "#6d5941"
+                                        font.pixelSize: 13
+                                    }
+
+                                    TextField {
+                                        id: plotCViewXMinField
+                                        Layout.preferredWidth: 82
+                                        text: window.plotRangeBoundText(plotC, "x_range", "min")
+                                        placeholderText: "x min"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: plotCViewXMaxField
+                                        Layout.preferredWidth: 82
+                                        text: window.plotRangeBoundText(plotC, "x_range", "max")
+                                        placeholderText: "x max"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: plotCViewYMinField
+                                        Layout.preferredWidth: 82
+                                        text: window.plotRangeBoundText(plotC, "y_range", "min")
+                                        placeholderText: "y min"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: plotCViewYMaxField
+                                        Layout.preferredWidth: 82
+                                        text: window.plotRangeBoundText(plotC, "y_range", "max")
+                                        placeholderText: "y max"
+                                        selectByMouse: true
+                                    }
+
+                                    Button {
+                                        text: "Set View"
+                                        onClicked: window.commitPlotViewRange(
+                                                       plotC,
+                                                       plotCViewXMinField.text,
+                                                       plotCViewXMaxField.text,
+                                                       plotCViewYMinField.text,
+                                                       plotCViewYMaxField.text)
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+                                }
+
+                                Text {
+                                    visible: !window.figureExportInProgress
+                                    text: window.plotHelperText(plotC)
+                                    color: "#8b6a3c"
+                                    font.pixelSize: 13
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    visible: (plotC.kind || "") === "histogram"
+                                             && !window.figureExportInProgress
+                                    spacing: 8
+
+                                    Text {
+                                        text: "Exact range"
+                                        color: "#6d5941"
+                                        font.pixelSize: 13
+                                    }
+
+                                    TextField {
+                                        id: plotCRangeMinField
+                                        Layout.preferredWidth: 100
+                                        text: window.plotRangeBoundText(plotC, "min")
+                                        placeholderText: "Min"
+                                        selectByMouse: true
+                                    }
+
+                                    TextField {
+                                        id: plotCRangeMaxField
+                                        Layout.preferredWidth: 100
+                                        text: window.plotRangeBoundText(plotC, "max")
+                                        placeholderText: "Max"
+                                        selectByMouse: true
+                                    }
+
+                                    Button {
+                                        text: "Apply Range"
+                                        onClicked: window.commitNumericHistogramRange(
+                                                       plotC,
+                                                       plotCRangeMinField.text,
+                                                       plotCRangeMaxField.text)
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    radius: 18
+                                    color: "#f2eadc"
+                                    border.width: 1
+                                    border.color: "#d3c2a0"
+
+                                    ScatterPlotItem {
+                                        anchors.fill: parent
+                                        anchors.margins: 10
+                                        visible: (plotC.kind || "scatter") !== "histogram"
+                                        pointColumns: plotC.point_columns || ({})
+                                        highlightPointColumns: plotC.highlight_point_columns || ({})
+                                        densityGrid: plotC.density_grid || ({})
+                                        gateOverlays: plotC.gate_overlays || []
+                                        selectedPopulationKey: desktopController.selectedPopulationKey
+                                        xMin: plotC.x_range ? plotC.x_range.min : 0
+                                        xMax: plotC.x_range ? plotC.x_range.max : 1
+                                        yMin: plotC.y_range ? plotC.y_range.min : 0
+                                        yMax: plotC.y_range ? plotC.y_range.max : 1
+                                        interactionMode: window.activeGateTool
+                                        onRectangleGateDrawn: function (xMin, xMax, yMin, yMax) {
+                                            desktopController.createRectangleGateForPlot(
+                                                        plotC.id || "",
+                                                        xMin,
+                                                        xMax,
+                                                        yMin,
+                                                        yMax)
+                                        }
+                                        onRectangleGateEdited: function (populationId, xMin, xMax, yMin, yMax) {
+                                            desktopController.updateRectangleGate(
+                                                        populationId,
+                                                        xMin,
+                                                        xMax,
+                                                        yMin,
+                                                        yMax)
+                                        }
+                                        onPolygonGateDrawn: function (vertices) {
+                                            desktopController.createPolygonGateForPlot(
+                                                        plotC.id || "",
+                                                        vertices)
+                                        }
+                                        onPolygonGateEdited: function (populationId, vertices) {
+                                            desktopController.updatePolygonGate(
+                                                        populationId,
+                                                        vertices)
+                                        }
+                                        onPlotPanned: function (xDelta, yDelta) {
+                                            desktopController.panPlotView(
+                                                        plotC.id || "",
+                                                        xDelta,
+                                                        yDelta)
+                                        }
+                                    }
+
+                                    HistogramPlotItem {
+                                        anchors.fill: parent
+                                        anchors.margins: 10
+                                        visible: (plotC.kind || "") === "histogram"
+                                        allBins: plotC.all_bins || []
+                                        highlightBins: plotC.highlight_bins || []
+                                        rangeOverlays: plotC.range_overlays || []
+                                        selectedPopulationKey: desktopController.selectedPopulationKey
+                                        xMin: plotC.x_range ? plotC.x_range.min : 0
+                                        xMax: plotC.x_range ? plotC.x_range.max : 1
+                                        yMin: plotC.y_range ? plotC.y_range.min : 0
+                                        yMax: plotC.y_range ? plotC.y_range.max : 1
+                                        interactionMode: window.activeGateTool
+                                        onRangeGateDrawn: function (min, max) {
+                                            desktopController.createHistogramRangeGateForPlot(
+                                                        plotC.id || "",
+                                                        min,
+                                                        max)
+                                        }
+                                        onRangeGateEdited: function (populationId, min, max) {
+                                            desktopController.updateRangeGate(
+                                                        populationId,
+                                                        min,
+                                                        max)
+                                        }
+                                        onPlotPanned: function (xDelta) {
+                                            desktopController.panPlotView(
+                                                        plotC.id || "",
+                                                        xDelta,
+                                                        0)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                Rectangle {
-                    id: plotBCard
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 1
-                    Layout.fillHeight: true
-                    radius: 22
-                    color: "#fffaf1"
-                    border.width: 1
-                    border.color: "#dcc8a0"
-
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 18
-                        spacing: 10
-
-                        RowLayout {
-                            Layout.fillWidth: true
-
-                            Text {
-                                text: plotB.title || "Plot B"
-                                color: "#2e2216"
-                                font.pixelSize: 22
-                                font.weight: Font.DemiBold
-                            }
-
-                            Item { Layout.fillWidth: true }
-
-                            Text {
-                                text: "Highlighted " + (plotB.highlight_count || 0)
-                                color: "#6d5941"
-                                font.pixelSize: 14
-                            }
-                        }
-
-                        Text {
-                            text: window.plotAxisLabel(plotB)
-                            color: "#6d5941"
-                            font.pixelSize: 14
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            visible: !window.figureExportInProgress
-                            spacing: 8
-
-                            Button {
-                                text: "Auto"
-                                onClicked: desktopController.resetPlotView(plotB.id || "")
-                            }
-
-                            Button {
-                                text: "Focus"
-                                onClicked: desktopController.focusPlotOnSelectedPopulation(plotB.id || "")
-                            }
-
-                            Button {
-                                text: "Quadrants"
-                                enabled: (plotB.kind || "scatter") !== "histogram"
-                                onClicked: desktopController.createQuadrantGatesForPlot(plotB.id || "")
-                            }
-
-                            Button {
-                                text: "Low Gate"
-                                enabled: (plotB.kind || "") === "histogram"
-                                onClicked: desktopController.createHistogramLowGateForPlot(plotB.id || "")
-                            }
-
-                            Button {
-                                text: "High Gate"
-                                enabled: (plotB.kind || "") === "histogram"
-                                onClicked: desktopController.createHistogramHighGateForPlot(plotB.id || "")
-                            }
-
-                            Button {
-                                text: "Zoom In"
-                                onClicked: desktopController.scalePlotView(plotB.id || "", 0.7)
-                            }
-
-                            Button {
-                                text: "Zoom Out"
-                                onClicked: desktopController.scalePlotView(plotB.id || "", 1.4)
-                            }
-
-                            Button {
-                                text: "View Fields"
-                                checkable: true
-                                checked: window.showPlotViewEditors
-                                onClicked: window.showPlotViewEditors = checked
-                            }
-
-                            Button {
-                                text: "Export PNG"
-                                enabled: !window.figureExportInProgress
-                                onClicked: window.exportPlotCard(plotBCard, plotB, "png")
-                            }
-
-                            Button {
-                                text: "Export PDF"
-                                enabled: !window.figureExportInProgress
-                                onClicked: window.exportPlotCard(plotBCard, plotB, "pdf")
-                            }
-
-                            Item { Layout.fillWidth: true }
-                        }
-
-                        Text {
-                            visible: !window.figureExportInProgress
-                            text: "View: " + (plotB.view_summary || "Auto extents")
-                            color: "#8b6a3c"
-                            font.pixelSize: 13
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            visible: window.showPlotViewEditors && !window.figureExportInProgress
-                            spacing: 8
-
-                            Text {
-                                text: "View"
-                                color: "#6d5941"
-                                font.pixelSize: 13
-                            }
-
-                            TextField {
-                                id: plotBViewXMinField
-                                Layout.preferredWidth: 82
-                                text: window.plotRangeBoundText(plotB, "x_range", "min")
-                                placeholderText: "x min"
-                                selectByMouse: true
-                            }
-
-                            TextField {
-                                id: plotBViewXMaxField
-                                Layout.preferredWidth: 82
-                                text: window.plotRangeBoundText(plotB, "x_range", "max")
-                                placeholderText: "x max"
-                                selectByMouse: true
-                            }
-
-                            TextField {
-                                id: plotBViewYMinField
-                                Layout.preferredWidth: 82
-                                text: window.plotRangeBoundText(plotB, "y_range", "min")
-                                placeholderText: "y min"
-                                selectByMouse: true
-                            }
-
-                            TextField {
-                                id: plotBViewYMaxField
-                                Layout.preferredWidth: 82
-                                text: window.plotRangeBoundText(plotB, "y_range", "max")
-                                placeholderText: "y max"
-                                selectByMouse: true
-                            }
-
-                            Button {
-                                text: "Set View"
-                                onClicked: window.commitPlotViewRange(
-                                               plotB,
-                                               plotBViewXMinField.text,
-                                               plotBViewXMaxField.text,
-                                               plotBViewYMinField.text,
-                                               plotBViewYMaxField.text)
-                            }
-
-                            Item { Layout.fillWidth: true }
-                        }
-
-                        Text {
-                            visible: !window.figureExportInProgress
-                            text: window.plotHelperText(plotB)
-                            color: "#8b6a3c"
-                            font.pixelSize: 13
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            visible: (plotB.kind || "") === "histogram"
-                                     && !window.figureExportInProgress
-                            spacing: 8
-
-                            Text {
-                                text: "Exact range"
-                                color: "#6d5941"
-                                font.pixelSize: 13
-                            }
-
-                            TextField {
-                                id: plotBRangeMinField
-                                Layout.preferredWidth: 100
-                                text: window.plotRangeBoundText(plotB, "min")
-                                placeholderText: "Min"
-                                selectByMouse: true
-                            }
-
-                            TextField {
-                                id: plotBRangeMaxField
-                                Layout.preferredWidth: 100
-                                text: window.plotRangeBoundText(plotB, "max")
-                                placeholderText: "Max"
-                                selectByMouse: true
-                            }
-
-                            Button {
-                                text: "Apply Range"
-                                onClicked: window.commitNumericHistogramRange(
-                                               plotB,
-                                               plotBRangeMinField.text,
-                                               plotBRangeMaxField.text)
-                            }
-
-                            Item { Layout.fillWidth: true }
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            radius: 18
-                            color: "#f2eadc"
-                            border.width: 1
-                            border.color: "#d3c2a0"
-
-                            ScatterPlotItem {
-                                anchors.fill: parent
-                                anchors.margins: 10
-                                visible: (plotB.kind || "scatter") !== "histogram"
-                                pointColumns: plotB.point_columns || ({})
-                                highlightPointColumns: plotB.highlight_point_columns || ({})
-                                densityGrid: plotB.density_grid || ({})
-                                gateOverlays: plotB.gate_overlays || []
-                                selectedPopulationKey: desktopController.selectedPopulationKey
-                                xMin: plotB.x_range ? plotB.x_range.min : 0
-                                xMax: plotB.x_range ? plotB.x_range.max : 1
-                                yMin: plotB.y_range ? plotB.y_range.min : 0
-                                yMax: plotB.y_range ? plotB.y_range.max : 1
-                                interactionMode: window.activeGateTool
-                                onRectangleGateDrawn: function (xMin, xMax, yMin, yMax) {
-                                    desktopController.createRectangleGateForPlot(
-                                                plotB.id || "",
-                                                xMin,
-                                                xMax,
-                                                yMin,
-                                                yMax)
-                                }
-                                onRectangleGateEdited: function (populationId, xMin, xMax, yMin, yMax) {
-                                    desktopController.updateRectangleGate(
-                                                populationId,
-                                                xMin,
-                                                xMax,
-                                                yMin,
-                                                yMax)
-                                }
-                                onPolygonGateDrawn: function (vertices) {
-                                    desktopController.createPolygonGateForPlot(
-                                                plotB.id || "",
-                                                vertices)
-                                }
-                                onPolygonGateEdited: function (populationId, vertices) {
-                                    desktopController.updatePolygonGate(
-                                                populationId,
-                                                vertices)
-                                }
-                                onPlotPanned: function (xDelta, yDelta) {
-                                    desktopController.panPlotView(
-                                                plotB.id || "",
-                                                xDelta,
-                                                yDelta)
-                                }
-                            }
-
-                            HistogramPlotItem {
-                                anchors.fill: parent
-                                anchors.margins: 10
-                                visible: (plotB.kind || "") === "histogram"
-                                allBins: plotB.all_bins || []
-                                highlightBins: plotB.highlight_bins || []
-                                rangeOverlays: plotB.range_overlays || []
-                                selectedPopulationKey: desktopController.selectedPopulationKey
-                                xMin: plotB.x_range ? plotB.x_range.min : 0
-                                xMax: plotB.x_range ? plotB.x_range.max : 1
-                                yMin: plotB.y_range ? plotB.y_range.min : 0
-                                yMax: plotB.y_range ? plotB.y_range.max : 1
-                                interactionMode: window.activeGateTool
-                                onRangeGateDrawn: function (min, max) {
-                                    desktopController.createHistogramRangeGateForPlot(
-                                                plotB.id || "",
-                                                min,
-                                                max)
-                                }
-                                onRangeGateEdited: function (populationId, min, max) {
-                                    desktopController.updateRangeGate(
-                                                populationId,
-                                                min,
-                                                max)
-                                }
-                                onPlotPanned: function (xDelta) {
-                                    desktopController.panPlotView(
-                                                plotB.id || "",
-                                                xDelta,
-                                                0)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Rectangle {
-                    id: plotCCard
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 1
-                    Layout.fillHeight: true
-                    visible: !!(plotC.id || "")
-                    radius: 22
-                    color: "#fffaf1"
-                    border.width: 1
-                    border.color: "#dcc8a0"
-
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 18
-                        spacing: 10
-
-                        RowLayout {
-                            Layout.fillWidth: true
-
-                            Text {
-                                text: plotC.title || "Plot C"
-                                color: "#2e2216"
-                                font.pixelSize: 22
-                                font.weight: Font.DemiBold
-                            }
-
-                            Item { Layout.fillWidth: true }
-
-                            Text {
-                                text: "Highlighted " + (plotC.highlight_count || 0)
-                                color: "#6d5941"
-                                font.pixelSize: 14
-                            }
-                        }
-
-                        Text {
-                            text: window.plotAxisLabel(plotC)
-                            color: "#6d5941"
-                            font.pixelSize: 14
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            visible: !window.figureExportInProgress
-                            spacing: 8
-
-                            Button {
-                                text: "Auto"
-                                onClicked: desktopController.resetPlotView(plotC.id || "")
-                            }
-
-                            Button {
-                                text: "Focus"
-                                onClicked: desktopController.focusPlotOnSelectedPopulation(plotC.id || "")
-                            }
-
-                            Button {
-                                text: "Quadrants"
-                                enabled: (plotC.kind || "scatter") !== "histogram"
-                                onClicked: desktopController.createQuadrantGatesForPlot(plotC.id || "")
-                            }
-
-                            Button {
-                                text: "Low Gate"
-                                enabled: (plotC.kind || "") === "histogram"
-                                onClicked: desktopController.createHistogramLowGateForPlot(plotC.id || "")
-                            }
-
-                            Button {
-                                text: "High Gate"
-                                enabled: (plotC.kind || "") === "histogram"
-                                onClicked: desktopController.createHistogramHighGateForPlot(plotC.id || "")
-                            }
-
-                            Button {
-                                text: "Zoom In"
-                                onClicked: desktopController.scalePlotView(plotC.id || "", 0.7)
-                            }
-
-                            Button {
-                                text: "Zoom Out"
-                                onClicked: desktopController.scalePlotView(plotC.id || "", 1.4)
-                            }
-
-                            Button {
-                                text: "View Fields"
-                                checkable: true
-                                checked: window.showPlotViewEditors
-                                onClicked: window.showPlotViewEditors = checked
-                            }
-
-                            Button {
-                                text: "Export PNG"
-                                enabled: !window.figureExportInProgress
-                                onClicked: window.exportPlotCard(plotCCard, plotC, "png")
-                            }
-
-                            Button {
-                                text: "Export PDF"
-                                enabled: !window.figureExportInProgress
-                                onClicked: window.exportPlotCard(plotCCard, plotC, "pdf")
-                            }
-
-                            Item { Layout.fillWidth: true }
-                        }
-
-                        Text {
-                            visible: !window.figureExportInProgress
-                            text: "View: " + (plotC.view_summary || "Auto extents")
-                            color: "#8b6a3c"
-                            font.pixelSize: 13
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            visible: window.showPlotViewEditors && !window.figureExportInProgress
-                            spacing: 8
-
-                            Text {
-                                text: "View"
-                                color: "#6d5941"
-                                font.pixelSize: 13
-                            }
-
-                            TextField {
-                                id: plotCViewXMinField
-                                Layout.preferredWidth: 82
-                                text: window.plotRangeBoundText(plotC, "x_range", "min")
-                                placeholderText: "x min"
-                                selectByMouse: true
-                            }
-
-                            TextField {
-                                id: plotCViewXMaxField
-                                Layout.preferredWidth: 82
-                                text: window.plotRangeBoundText(plotC, "x_range", "max")
-                                placeholderText: "x max"
-                                selectByMouse: true
-                            }
-
-                            TextField {
-                                id: plotCViewYMinField
-                                Layout.preferredWidth: 82
-                                text: window.plotRangeBoundText(plotC, "y_range", "min")
-                                placeholderText: "y min"
-                                selectByMouse: true
-                            }
-
-                            TextField {
-                                id: plotCViewYMaxField
-                                Layout.preferredWidth: 82
-                                text: window.plotRangeBoundText(plotC, "y_range", "max")
-                                placeholderText: "y max"
-                                selectByMouse: true
-                            }
-
-                            Button {
-                                text: "Set View"
-                                onClicked: window.commitPlotViewRange(
-                                               plotC,
-                                               plotCViewXMinField.text,
-                                               plotCViewXMaxField.text,
-                                               plotCViewYMinField.text,
-                                               plotCViewYMaxField.text)
-                            }
-
-                            Item { Layout.fillWidth: true }
-                        }
-
-                        Text {
-                            visible: !window.figureExportInProgress
-                            text: window.plotHelperText(plotC)
-                            color: "#8b6a3c"
-                            font.pixelSize: 13
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            visible: (plotC.kind || "") === "histogram"
-                                     && !window.figureExportInProgress
-                            spacing: 8
-
-                            Text {
-                                text: "Exact range"
-                                color: "#6d5941"
-                                font.pixelSize: 13
-                            }
-
-                            TextField {
-                                id: plotCRangeMinField
-                                Layout.preferredWidth: 100
-                                text: window.plotRangeBoundText(plotC, "min")
-                                placeholderText: "Min"
-                                selectByMouse: true
-                            }
-
-                            TextField {
-                                id: plotCRangeMaxField
-                                Layout.preferredWidth: 100
-                                text: window.plotRangeBoundText(plotC, "max")
-                                placeholderText: "Max"
-                                selectByMouse: true
-                            }
-
-                            Button {
-                                text: "Apply Range"
-                                onClicked: window.commitNumericHistogramRange(
-                                               plotC,
-                                               plotCRangeMinField.text,
-                                               plotCRangeMaxField.text)
-                            }
-
-                            Item { Layout.fillWidth: true }
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            radius: 18
-                            color: "#f2eadc"
-                            border.width: 1
-                            border.color: "#d3c2a0"
-
-                            ScatterPlotItem {
-                                anchors.fill: parent
-                                anchors.margins: 10
-                                visible: (plotC.kind || "scatter") !== "histogram"
-                                pointColumns: plotC.point_columns || ({})
-                                highlightPointColumns: plotC.highlight_point_columns || ({})
-                                densityGrid: plotC.density_grid || ({})
-                                gateOverlays: plotC.gate_overlays || []
-                                selectedPopulationKey: desktopController.selectedPopulationKey
-                                xMin: plotC.x_range ? plotC.x_range.min : 0
-                                xMax: plotC.x_range ? plotC.x_range.max : 1
-                                yMin: plotC.y_range ? plotC.y_range.min : 0
-                                yMax: plotC.y_range ? plotC.y_range.max : 1
-                                interactionMode: window.activeGateTool
-                                onRectangleGateDrawn: function (xMin, xMax, yMin, yMax) {
-                                    desktopController.createRectangleGateForPlot(
-                                                plotC.id || "",
-                                                xMin,
-                                                xMax,
-                                                yMin,
-                                                yMax)
-                                }
-                                onRectangleGateEdited: function (populationId, xMin, xMax, yMin, yMax) {
-                                    desktopController.updateRectangleGate(
-                                                populationId,
-                                                xMin,
-                                                xMax,
-                                                yMin,
-                                                yMax)
-                                }
-                                onPolygonGateDrawn: function (vertices) {
-                                    desktopController.createPolygonGateForPlot(
-                                                plotC.id || "",
-                                                vertices)
-                                }
-                                onPolygonGateEdited: function (populationId, vertices) {
-                                    desktopController.updatePolygonGate(
-                                                populationId,
-                                                vertices)
-                                }
-                                onPlotPanned: function (xDelta, yDelta) {
-                                    desktopController.panPlotView(
-                                                plotC.id || "",
-                                                xDelta,
-                                                yDelta)
-                                }
-                            }
-
-                            HistogramPlotItem {
-                                anchors.fill: parent
-                                anchors.margins: 10
-                                visible: (plotC.kind || "") === "histogram"
-                                allBins: plotC.all_bins || []
-                                highlightBins: plotC.highlight_bins || []
-                                rangeOverlays: plotC.range_overlays || []
-                                selectedPopulationKey: desktopController.selectedPopulationKey
-                                xMin: plotC.x_range ? plotC.x_range.min : 0
-                                xMax: plotC.x_range ? plotC.x_range.max : 1
-                                yMin: plotC.y_range ? plotC.y_range.min : 0
-                                yMax: plotC.y_range ? plotC.y_range.max : 1
-                                interactionMode: window.activeGateTool
-                                onRangeGateDrawn: function (min, max) {
-                                    desktopController.createHistogramRangeGateForPlot(
-                                                plotC.id || "",
-                                                min,
-                                                max)
-                                }
-                                onRangeGateEdited: function (populationId, min, max) {
-                                    desktopController.updateRangeGate(
-                                                populationId,
-                                                min,
-                                                max)
-                                }
-                                onPlotPanned: function (xDelta) {
-                                    desktopController.panPlotView(
-                                                plotC.id || "",
-                                                xDelta,
-                                                0)
-                                }
-                            }
-                        }
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.NoButton
+                    onWheel: function (wheel) {
+                        const maxY = Math.max(0, plotScroll.contentHeight - plotScroll.height)
+                        const step = wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y : wheel.angleDelta.y / 2
+                        plotScroll.contentY = Math.max(0, Math.min(maxY, plotScroll.contentY - step))
+                        wheel.accepted = maxY > 0
                     }
                 }
             }

@@ -2,10 +2,18 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
 
+use crate::analysis::ChannelTransform;
 use crate::gating::{GateDefinition, GateShape, Point2D, PolygonGate, RangeGate, RectangleGate};
 use crate::hash::StableHasher;
 use crate::json::{JsonError, JsonValue};
 
+/// Gate commands may carry the transform each axis was drawn in
+/// (`x_transform` / `y_transform`, or `transform` for range gates). A bound
+/// gate is evaluated by applying those transforms to the compensated linear
+/// data, so later display-transform changes cannot reinterpret it (the
+/// Gating-ML 2.0 / FlowKit model). `None` marks a legacy gate recorded before
+/// binding existed; it is evaluated in the sample's current analysis transform.
+/// Absent transforms are omitted from JSON, so legacy command hashes are stable.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     RectangleGate {
@@ -18,6 +26,8 @@ pub enum Command {
         x_max: f64,
         y_min: f64,
         y_max: f64,
+        x_transform: Option<ChannelTransform>,
+        y_transform: Option<ChannelTransform>,
     },
     RangeGate {
         sample_id: String,
@@ -26,6 +36,7 @@ pub enum Command {
         channel: String,
         min: f64,
         max: f64,
+        transform: Option<ChannelTransform>,
     },
     PolygonGate {
         sample_id: String,
@@ -34,7 +45,12 @@ pub enum Command {
         x_channel: String,
         y_channel: String,
         vertices: Vec<Point2D>,
+        x_transform: Option<ChannelTransform>,
+        y_transform: Option<ChannelTransform>,
     },
+    /// Coordinates are in the space given by the update's transforms when
+    /// present (the gate is re-bound to them), otherwise in the gate's
+    /// existing space.
     UpdateRectangleGate {
         sample_id: String,
         population_id: String,
@@ -42,17 +58,22 @@ pub enum Command {
         x_max: f64,
         y_min: f64,
         y_max: f64,
+        x_transform: Option<ChannelTransform>,
+        y_transform: Option<ChannelTransform>,
     },
     UpdateRangeGate {
         sample_id: String,
         population_id: String,
         min: f64,
         max: f64,
+        transform: Option<ChannelTransform>,
     },
     UpdatePolygonGate {
         sample_id: String,
         population_id: String,
         vertices: Vec<Point2D>,
+        x_transform: Option<ChannelTransform>,
+        y_transform: Option<ChannelTransform>,
     },
 }
 
@@ -144,95 +165,112 @@ impl Command {
     }
 
     pub fn with_sample_id(&self, sample_id: impl Into<String>) -> Self {
-        let sample_id = sample_id.into();
+        let mut command = self.clone();
+        match &mut command {
+            Self::RectangleGate { sample_id: id, .. }
+            | Self::RangeGate { sample_id: id, .. }
+            | Self::PolygonGate { sample_id: id, .. }
+            | Self::UpdateRectangleGate { sample_id: id, .. }
+            | Self::UpdateRangeGate { sample_id: id, .. }
+            | Self::UpdatePolygonGate { sample_id: id, .. } => *id = sample_id.into(),
+        }
+        command
+    }
+
+    /// Channels of a gate-creation command: `(x, Some(y))` for 2D gates and
+    /// `(channel, None)` for range gates. `None` for update commands.
+    pub fn gate_channels(&self) -> Option<(&str, Option<&str>)> {
         match self {
             Self::RectangleGate {
-                population_id,
-                parent_population,
                 x_channel,
                 y_channel,
-                x_min,
-                x_max,
-                y_min,
-                y_max,
                 ..
-            } => Self::RectangleGate {
-                sample_id,
-                population_id: population_id.clone(),
-                parent_population: parent_population.clone(),
-                x_channel: x_channel.clone(),
-                y_channel: y_channel.clone(),
-                x_min: *x_min,
-                x_max: *x_max,
-                y_min: *y_min,
-                y_max: *y_max,
-            },
-            Self::RangeGate {
-                population_id,
-                parent_population,
-                channel,
-                min,
-                max,
-                ..
-            } => Self::RangeGate {
-                sample_id,
-                population_id: population_id.clone(),
-                parent_population: parent_population.clone(),
-                channel: channel.clone(),
-                min: *min,
-                max: *max,
-            },
-            Self::PolygonGate {
-                population_id,
-                parent_population,
+            }
+            | Self::PolygonGate {
                 x_channel,
                 y_channel,
-                vertices,
                 ..
-            } => Self::PolygonGate {
-                sample_id,
-                population_id: population_id.clone(),
-                parent_population: parent_population.clone(),
-                x_channel: x_channel.clone(),
-                y_channel: y_channel.clone(),
-                vertices: vertices.clone(),
-            },
-            Self::UpdateRectangleGate {
-                population_id,
-                x_min,
-                x_max,
-                y_min,
-                y_max,
-                ..
-            } => Self::UpdateRectangleGate {
-                sample_id,
-                population_id: population_id.clone(),
-                x_min: *x_min,
-                x_max: *x_max,
-                y_min: *y_min,
-                y_max: *y_max,
-            },
-            Self::UpdateRangeGate {
-                population_id,
-                min,
-                max,
-                ..
-            } => Self::UpdateRangeGate {
-                sample_id,
-                population_id: population_id.clone(),
-                min: *min,
-                max: *max,
-            },
-            Self::UpdatePolygonGate {
-                population_id,
-                vertices,
-                ..
-            } => Self::UpdatePolygonGate {
-                sample_id,
-                population_id: population_id.clone(),
-                vertices: vertices.clone(),
-            },
+            } => Some((x_channel.as_str(), Some(y_channel.as_str()))),
+            Self::RangeGate { channel, .. } => Some((channel.as_str(), None)),
+            Self::UpdateRectangleGate { .. }
+            | Self::UpdateRangeGate { .. }
+            | Self::UpdatePolygonGate { .. } => None,
         }
+    }
+
+    /// The transforms this command is bound to: `(x, y)`; range commands
+    /// report their transform as `x` and `None` for `y`.
+    pub fn bound_transforms(&self) -> (Option<&ChannelTransform>, Option<&ChannelTransform>) {
+        match self {
+            Self::RectangleGate {
+                x_transform,
+                y_transform,
+                ..
+            }
+            | Self::PolygonGate {
+                x_transform,
+                y_transform,
+                ..
+            }
+            | Self::UpdateRectangleGate {
+                x_transform,
+                y_transform,
+                ..
+            }
+            | Self::UpdatePolygonGate {
+                x_transform,
+                y_transform,
+                ..
+            } => (x_transform.as_ref(), y_transform.as_ref()),
+            Self::RangeGate { transform, .. } | Self::UpdateRangeGate { transform, .. } => {
+                (transform.as_ref(), None)
+            }
+        }
+    }
+
+    /// Fill any unbound axis with the given transforms (`y` is ignored for
+    /// range commands). Already-bound axes are left untouched.
+    pub fn with_default_transforms(
+        &self,
+        x: ChannelTransform,
+        y: Option<ChannelTransform>,
+    ) -> Self {
+        let mut command = self.clone();
+        match &mut command {
+            Self::RectangleGate {
+                x_transform,
+                y_transform,
+                ..
+            }
+            | Self::PolygonGate {
+                x_transform,
+                y_transform,
+                ..
+            }
+            | Self::UpdateRectangleGate {
+                x_transform,
+                y_transform,
+                ..
+            }
+            | Self::UpdatePolygonGate {
+                x_transform,
+                y_transform,
+                ..
+            } => {
+                if x_transform.is_none() {
+                    *x_transform = Some(x);
+                }
+                if y_transform.is_none() {
+                    *y_transform = Some(y.unwrap_or(ChannelTransform::Linear));
+                }
+            }
+            Self::RangeGate { transform, .. } | Self::UpdateRangeGate { transform, .. } => {
+                if transform.is_none() {
+                    *transform = Some(x);
+                }
+            }
+        }
+        command
     }
 
     pub fn population_id(&self) -> &str {
@@ -335,10 +373,16 @@ impl Command {
     }
 
     pub fn to_json_value(&self) -> JsonValue {
+        let mut entries: Vec<(&'static str, JsonValue)> = vec![
+            ("kind", JsonValue::String(self.kind().to_string())),
+            ("sample_id", JsonValue::String(self.sample_id().to_string())),
+            (
+                "population_id",
+                JsonValue::String(self.population_id().to_string()),
+            ),
+        ];
         match self {
             Self::RectangleGate {
-                sample_id,
-                population_id,
                 parent_population,
                 x_channel,
                 y_channel,
@@ -346,124 +390,90 @@ impl Command {
                 x_max,
                 y_min,
                 y_max,
-            } => JsonValue::object([
-                ("kind", JsonValue::String(self.kind().to_string())),
-                ("sample_id", JsonValue::String(sample_id.clone())),
-                ("population_id", JsonValue::String(population_id.clone())),
-                (
+                ..
+            } => {
+                entries.push((
                     "parent_population",
                     option_to_json(parent_population.as_ref()),
-                ),
-                ("x_channel", JsonValue::String(x_channel.clone())),
-                ("y_channel", JsonValue::String(y_channel.clone())),
-                ("x_min", JsonValue::Number(*x_min)),
-                ("x_max", JsonValue::Number(*x_max)),
-                ("y_min", JsonValue::Number(*y_min)),
-                ("y_max", JsonValue::Number(*y_max)),
-            ]),
+                ));
+                entries.push(("x_channel", JsonValue::String(x_channel.clone())));
+                entries.push(("y_channel", JsonValue::String(y_channel.clone())));
+                entries.push(("x_min", JsonValue::Number(*x_min)));
+                entries.push(("x_max", JsonValue::Number(*x_max)));
+                entries.push(("y_min", JsonValue::Number(*y_min)));
+                entries.push(("y_max", JsonValue::Number(*y_max)));
+            }
             Self::RangeGate {
-                sample_id,
-                population_id,
                 parent_population,
                 channel,
                 min,
                 max,
-            } => JsonValue::object([
-                ("kind", JsonValue::String(self.kind().to_string())),
-                ("sample_id", JsonValue::String(sample_id.clone())),
-                ("population_id", JsonValue::String(population_id.clone())),
-                (
+                ..
+            } => {
+                entries.push((
                     "parent_population",
                     option_to_json(parent_population.as_ref()),
-                ),
-                ("channel", JsonValue::String(channel.clone())),
-                ("min", JsonValue::Number(*min)),
-                ("max", JsonValue::Number(*max)),
-            ]),
+                ));
+                entries.push(("channel", JsonValue::String(channel.clone())));
+                entries.push(("min", JsonValue::Number(*min)));
+                entries.push(("max", JsonValue::Number(*max)));
+            }
             Self::PolygonGate {
-                sample_id,
-                population_id,
                 parent_population,
                 x_channel,
                 y_channel,
                 vertices,
-            } => JsonValue::object([
-                ("kind", JsonValue::String(self.kind().to_string())),
-                ("sample_id", JsonValue::String(sample_id.clone())),
-                ("population_id", JsonValue::String(population_id.clone())),
-                (
+                ..
+            } => {
+                entries.push((
                     "parent_population",
                     option_to_json(parent_population.as_ref()),
-                ),
-                ("x_channel", JsonValue::String(x_channel.clone())),
-                ("y_channel", JsonValue::String(y_channel.clone())),
-                (
-                    "vertices",
-                    JsonValue::Array(
-                        vertices
-                            .iter()
-                            .map(|vertex| {
-                                JsonValue::object([
-                                    ("x", JsonValue::Number(vertex.x)),
-                                    ("y", JsonValue::Number(vertex.y)),
-                                ])
-                            })
-                            .collect(),
-                    ),
-                ),
-            ]),
+                ));
+                entries.push(("x_channel", JsonValue::String(x_channel.clone())));
+                entries.push(("y_channel", JsonValue::String(y_channel.clone())));
+                entries.push(("vertices", vertices_to_json(vertices)));
+            }
             Self::UpdateRectangleGate {
-                sample_id,
-                population_id,
                 x_min,
                 x_max,
                 y_min,
                 y_max,
-            } => JsonValue::object([
-                ("kind", JsonValue::String(self.kind().to_string())),
-                ("sample_id", JsonValue::String(sample_id.clone())),
-                ("population_id", JsonValue::String(population_id.clone())),
-                ("x_min", JsonValue::Number(*x_min)),
-                ("x_max", JsonValue::Number(*x_max)),
-                ("y_min", JsonValue::Number(*y_min)),
-                ("y_max", JsonValue::Number(*y_max)),
-            ]),
-            Self::UpdateRangeGate {
-                sample_id,
-                population_id,
-                min,
-                max,
-            } => JsonValue::object([
-                ("kind", JsonValue::String(self.kind().to_string())),
-                ("sample_id", JsonValue::String(sample_id.clone())),
-                ("population_id", JsonValue::String(population_id.clone())),
-                ("min", JsonValue::Number(*min)),
-                ("max", JsonValue::Number(*max)),
-            ]),
-            Self::UpdatePolygonGate {
-                sample_id,
-                population_id,
-                vertices,
-            } => JsonValue::object([
-                ("kind", JsonValue::String(self.kind().to_string())),
-                ("sample_id", JsonValue::String(sample_id.clone())),
-                ("population_id", JsonValue::String(population_id.clone())),
-                (
-                    "vertices",
-                    JsonValue::Array(
-                        vertices
-                            .iter()
-                            .map(|vertex| {
-                                JsonValue::object([
-                                    ("x", JsonValue::Number(vertex.x)),
-                                    ("y", JsonValue::Number(vertex.y)),
-                                ])
-                            })
-                            .collect(),
-                    ),
-                ),
-            ]),
+                ..
+            } => {
+                entries.push(("x_min", JsonValue::Number(*x_min)));
+                entries.push(("x_max", JsonValue::Number(*x_max)));
+                entries.push(("y_min", JsonValue::Number(*y_min)));
+                entries.push(("y_max", JsonValue::Number(*y_max)));
+            }
+            Self::UpdateRangeGate { min, max, .. } => {
+                entries.push(("min", JsonValue::Number(*min)));
+                entries.push(("max", JsonValue::Number(*max)));
+            }
+            Self::UpdatePolygonGate { vertices, .. } => {
+                entries.push(("vertices", vertices_to_json(vertices)));
+            }
         }
+
+        // Transforms are only written when bound so that legacy commands keep
+        // their original canonical JSON and therefore their stable hashes.
+        match self {
+            Self::RangeGate { transform, .. } | Self::UpdateRangeGate { transform, .. } => {
+                if let Some(transform) = transform {
+                    entries.push(("transform", transform.to_json_value()));
+                }
+            }
+            _ => {
+                let (x_transform, y_transform) = self.bound_transforms();
+                if let Some(transform) = x_transform {
+                    entries.push(("x_transform", transform.to_json_value()));
+                }
+                if let Some(transform) = y_transform {
+                    entries.push(("y_transform", transform.to_json_value()));
+                }
+            }
+        }
+
+        JsonValue::object(entries)
     }
 
     pub fn from_json_value(value: &JsonValue) -> Result<Self, CommandError> {
@@ -479,6 +489,8 @@ impl Command {
                 x_max: required_number(value, "x_max")?,
                 y_min: required_number(value, "y_min")?,
                 y_max: required_number(value, "y_max")?,
+                x_transform: optional_transform(value, "x_transform")?,
+                y_transform: optional_transform(value, "y_transform")?,
             }),
             "range_gate" => Ok(Self::RangeGate {
                 sample_id: required_string(value, "sample_id")?.to_string(),
@@ -487,6 +499,7 @@ impl Command {
                 channel: required_string(value, "channel")?.to_string(),
                 min: required_number(value, "min")?,
                 max: required_number(value, "max")?,
+                transform: optional_transform(value, "transform")?,
             }),
             "polygon_gate" => Ok(Self::PolygonGate {
                 sample_id: required_string(value, "sample_id")?.to_string(),
@@ -495,6 +508,8 @@ impl Command {
                 x_channel: required_string(value, "x_channel")?.to_string(),
                 y_channel: required_string(value, "y_channel")?.to_string(),
                 vertices: required_vertices(value, "vertices")?,
+                x_transform: optional_transform(value, "x_transform")?,
+                y_transform: optional_transform(value, "y_transform")?,
             }),
             "update_rectangle_gate" => Ok(Self::UpdateRectangleGate {
                 sample_id: required_string(value, "sample_id")?.to_string(),
@@ -503,17 +518,22 @@ impl Command {
                 x_max: required_number(value, "x_max")?,
                 y_min: required_number(value, "y_min")?,
                 y_max: required_number(value, "y_max")?,
+                x_transform: optional_transform(value, "x_transform")?,
+                y_transform: optional_transform(value, "y_transform")?,
             }),
             "update_range_gate" => Ok(Self::UpdateRangeGate {
                 sample_id: required_string(value, "sample_id")?.to_string(),
                 population_id: required_string(value, "population_id")?.to_string(),
                 min: required_number(value, "min")?,
                 max: required_number(value, "max")?,
+                transform: optional_transform(value, "transform")?,
             }),
             "update_polygon_gate" => Ok(Self::UpdatePolygonGate {
                 sample_id: required_string(value, "sample_id")?.to_string(),
                 population_id: required_string(value, "population_id")?.to_string(),
                 vertices: required_vertices(value, "vertices")?,
+                x_transform: optional_transform(value, "x_transform")?,
+                y_transform: optional_transform(value, "y_transform")?,
             }),
             other => Err(CommandError::UnknownKind(other.to_string())),
         }
@@ -585,6 +605,39 @@ impl CommandLog {
         }
 
         Ok(commands)
+    }
+
+    /// Bind any unbound axis of `command` (a new gate or a gate update about to
+    /// be appended to this log) to the transform `resolve` reports for its
+    /// channel. Updates look up their channels from the gate they edit.
+    pub fn bind_command_transforms(
+        &self,
+        command: Command,
+        resolve: impl Fn(&str) -> ChannelTransform,
+    ) -> Result<Command, CommandError> {
+        let (x_channel, y_channel) = match command.gate_channels() {
+            Some((x, y)) => (x.to_string(), y.map(str::to_string)),
+            None => {
+                let effective = self.effective_commands()?;
+                let target = effective
+                    .iter()
+                    .find(|entry| entry.command.population_id() == command.population_id())
+                    .ok_or_else(|| {
+                        CommandError::InvalidEdit(format!(
+                            "cannot update unknown population '{}'",
+                            command.population_id()
+                        ))
+                    })?;
+                let (x, y) = target
+                    .command
+                    .gate_channels()
+                    .expect("effective commands are gate-creation commands");
+                (x.to_string(), y.map(str::to_string))
+            }
+        };
+        let x = resolve(&x_channel);
+        let y = y_channel.as_deref().map(&resolve);
+        Ok(command.with_default_transforms(x, y))
     }
 
     pub fn pop(&mut self) -> Option<CommandRecord> {
@@ -708,6 +761,32 @@ fn required_number(value: &JsonValue, field: &'static str) -> Result<f64, Comman
         .ok_or(CommandError::MissingField(field))
 }
 
+fn optional_transform(
+    value: &JsonValue,
+    field: &'static str,
+) -> Result<Option<ChannelTransform>, CommandError> {
+    match value.get(field) {
+        Some(JsonValue::Null) | None => Ok(None),
+        Some(transform) => ChannelTransform::from_json_value(transform)
+            .map(Some)
+            .map_err(|_| CommandError::InvalidField(field)),
+    }
+}
+
+fn vertices_to_json(vertices: &[Point2D]) -> JsonValue {
+    JsonValue::Array(
+        vertices
+            .iter()
+            .map(|vertex| {
+                JsonValue::object([
+                    ("x", JsonValue::Number(vertex.x)),
+                    ("y", JsonValue::Number(vertex.y)),
+                ])
+            })
+            .collect(),
+    )
+}
+
 fn required_vertices(value: &JsonValue, field: &'static str) -> Result<Vec<Point2D>, CommandError> {
     let vertices = value
         .get(field)
@@ -739,6 +818,15 @@ fn apply_gate_update(existing: &Command, update: &Command) -> Result<Command, Co
         )));
     }
 
+    // An update that carries transforms re-binds the gate to that space (its
+    // coordinates were produced there); otherwise the existing binding stays.
+    fn rebind(
+        updated: &Option<ChannelTransform>,
+        existing: &Option<ChannelTransform>,
+    ) -> Option<ChannelTransform> {
+        updated.clone().or_else(|| existing.clone())
+    }
+
     match (existing, update) {
         (
             Command::RectangleGate {
@@ -747,6 +835,8 @@ fn apply_gate_update(existing: &Command, update: &Command) -> Result<Command, Co
                 parent_population,
                 x_channel,
                 y_channel,
+                x_transform: existing_x,
+                y_transform: existing_y,
                 ..
             },
             Command::UpdateRectangleGate {
@@ -754,6 +844,8 @@ fn apply_gate_update(existing: &Command, update: &Command) -> Result<Command, Co
                 x_max,
                 y_min,
                 y_max,
+                x_transform,
+                y_transform,
                 ..
             },
         ) => Ok(Command::RectangleGate {
@@ -766,6 +858,8 @@ fn apply_gate_update(existing: &Command, update: &Command) -> Result<Command, Co
             x_max: *x_max,
             y_min: *y_min,
             y_max: *y_max,
+            x_transform: rebind(x_transform, existing_x),
+            y_transform: rebind(y_transform, existing_y),
         }),
         (
             Command::RangeGate {
@@ -773,9 +867,15 @@ fn apply_gate_update(existing: &Command, update: &Command) -> Result<Command, Co
                 population_id,
                 parent_population,
                 channel,
+                transform: existing_transform,
                 ..
             },
-            Command::UpdateRangeGate { min, max, .. },
+            Command::UpdateRangeGate {
+                min,
+                max,
+                transform,
+                ..
+            },
         ) => Ok(Command::RangeGate {
             sample_id: sample_id.clone(),
             population_id: population_id.clone(),
@@ -783,6 +883,7 @@ fn apply_gate_update(existing: &Command, update: &Command) -> Result<Command, Co
             channel: channel.clone(),
             min: *min,
             max: *max,
+            transform: rebind(transform, existing_transform),
         }),
         (
             Command::PolygonGate {
@@ -791,9 +892,16 @@ fn apply_gate_update(existing: &Command, update: &Command) -> Result<Command, Co
                 parent_population,
                 x_channel,
                 y_channel,
+                x_transform: existing_x,
+                y_transform: existing_y,
                 ..
             },
-            Command::UpdatePolygonGate { vertices, .. },
+            Command::UpdatePolygonGate {
+                vertices,
+                x_transform,
+                y_transform,
+                ..
+            },
         ) => Ok(Command::PolygonGate {
             sample_id: sample_id.clone(),
             population_id: population_id.clone(),
@@ -801,6 +909,8 @@ fn apply_gate_update(existing: &Command, update: &Command) -> Result<Command, Co
             x_channel: x_channel.clone(),
             y_channel: y_channel.clone(),
             vertices: vertices.clone(),
+            x_transform: rebind(x_transform, existing_x),
+            y_transform: rebind(y_transform, existing_y),
         }),
         _ => Err(CommandError::InvalidEdit(format!(
             "gate update kind '{}' does not match existing population '{}'",
@@ -817,7 +927,95 @@ fn parse_hex_hash(value: &str, field: &'static str) -> Result<u64, CommandError>
 #[cfg(test)]
 mod tests {
     use super::{Command, CommandLog};
+    use crate::analysis::ChannelTransform;
     use crate::gating::Point2D;
+    use crate::json::JsonValue;
+
+    fn legacy_rectangle_json() -> &'static str {
+        r#"{"kind":"rectangle_gate","parent_population":null,"population_id":"lymph","sample_id":"sample-a","x_channel":"FSC-A","x_max":35,"x_min":0,"y_channel":"SSC-A","y_max":35,"y_min":0}"#
+    }
+
+    #[test]
+    fn legacy_commands_without_transforms_keep_their_canonical_json() {
+        let parsed =
+            Command::from_json_value(&JsonValue::parse(legacy_rectangle_json()).expect("json"))
+                .expect("legacy command parses");
+        assert_eq!(parsed.bound_transforms(), (None, None));
+        // Canonical JSON (and therefore the stable hash) is unchanged.
+        assert_eq!(
+            parsed.to_json_value().stringify_canonical(),
+            legacy_rectangle_json()
+        );
+    }
+
+    #[test]
+    fn bound_transforms_round_trip_and_change_the_hash() {
+        let legacy =
+            Command::from_json_value(&JsonValue::parse(legacy_rectangle_json()).expect("json"))
+                .expect("legacy command parses");
+        let bound = legacy.with_default_transforms(
+            ChannelTransform::Asinh { cofactor: 150.0 },
+            Some(ChannelTransform::SignedLog10),
+        );
+        assert_eq!(
+            bound.bound_transforms(),
+            (
+                Some(&ChannelTransform::Asinh { cofactor: 150.0 }),
+                Some(&ChannelTransform::SignedLog10)
+            )
+        );
+        let restored = Command::from_json_value(&bound.to_json_value()).expect("restore");
+        assert_eq!(restored, bound);
+        assert_ne!(bound.stable_hash(), legacy.stable_hash());
+        // Already-bound axes are never overwritten.
+        assert_eq!(
+            bound.with_default_transforms(ChannelTransform::Linear, Some(ChannelTransform::Linear)),
+            bound
+        );
+    }
+
+    #[test]
+    fn updates_bind_to_their_gate_channels_and_rebind_the_gate() {
+        let mut log = CommandLog::new();
+        log.append(Command::RangeGate {
+            sample_id: "sample-a".to_string(),
+            population_id: "cd3_high".to_string(),
+            parent_population: None,
+            channel: "CD3".to_string(),
+            min: 1.0,
+            max: 2.0,
+            transform: Some(ChannelTransform::SignedLog10),
+        });
+
+        let update = Command::UpdateRangeGate {
+            sample_id: "sample-a".to_string(),
+            population_id: "cd3_high".to_string(),
+            min: 3.0,
+            max: 4.0,
+            transform: None,
+        };
+        let bound = log
+            .bind_command_transforms(update, |channel| {
+                assert_eq!(channel, "CD3");
+                ChannelTransform::Asinh { cofactor: 5.0 }
+            })
+            .expect("bind update");
+        log.append(bound);
+
+        let effective = log.effective_commands().expect("effective");
+        assert_eq!(
+            effective[0].command,
+            Command::RangeGate {
+                sample_id: "sample-a".to_string(),
+                population_id: "cd3_high".to_string(),
+                parent_population: None,
+                channel: "CD3".to_string(),
+                min: 3.0,
+                max: 4.0,
+                transform: Some(ChannelTransform::Asinh { cofactor: 5.0 }),
+            }
+        );
+    }
 
     #[test]
     fn round_trips_command_logs_through_json() {
@@ -832,6 +1030,8 @@ mod tests {
             x_max: 10.0,
             y_min: 1.0,
             y_max: 11.0,
+            x_transform: None,
+            y_transform: None,
         });
         log.append(Command::RangeGate {
             sample_id: "sample-a".to_string(),
@@ -840,6 +1040,7 @@ mod tests {
             channel: "CD3".to_string(),
             min: 5.0,
             max: 100.0,
+            transform: None,
         });
         log.append(Command::PolygonGate {
             sample_id: "sample-a".to_string(),
@@ -852,12 +1053,15 @@ mod tests {
                 Point2D { x: 10.0, y: 0.0 },
                 Point2D { x: 10.0, y: 10.0 },
             ],
+            x_transform: None,
+            y_transform: None,
         });
         log.append(Command::UpdateRangeGate {
             sample_id: "sample-a".to_string(),
             population_id: "cd3_high".to_string(),
             min: 7.0,
             max: 90.0,
+            transform: None,
         });
         log.append(Command::UpdatePolygonGate {
             sample_id: "sample-a".to_string(),
@@ -867,6 +1071,8 @@ mod tests {
                 Point2D { x: 9.0, y: 1.0 },
                 Point2D { x: 9.0, y: 9.0 },
             ],
+            x_transform: None,
+            y_transform: None,
         });
 
         let json = log.to_json();
@@ -901,6 +1107,8 @@ mod tests {
             x_max: 10.0,
             y_min: 0.0,
             y_max: 10.0,
+            x_transform: None,
+            y_transform: None,
         });
         log.append(Command::PolygonGate {
             sample_id: "sample-a".to_string(),
@@ -913,6 +1121,8 @@ mod tests {
                 Point2D { x: 10.0, y: 0.0 },
                 Point2D { x: 10.0, y: 10.0 },
             ],
+            x_transform: None,
+            y_transform: None,
         });
 
         let hash_before_pop = log.execution_hash();
